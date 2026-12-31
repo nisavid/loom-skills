@@ -7,7 +7,7 @@ Everything the fork owns is in `repack/`. Every other file on `main` is upstream
 | Read this | When |
 |---|---|
 | [docs/versioning-and-packages.md](docs/versioning-and-packages.md) | Choosing a version, or changing what goes in a package |
-| [docs/updating.md](docs/updating.md) | Bringing in an upstream release, building, or publishing |
+| [docs/updating.md](docs/updating.md) | Bringing in an upstream release, building, publishing, or withdrawing |
 
 ## Rules
 
@@ -40,7 +40,7 @@ Dependabot stays off too. It can run even while Actions is off.
 - A change to `repack/` is squashed.
 - A pull request that brings in upstream commits is merged with a merge commit, never squashed, so that upstream's commits keep their identity. It carries no change to `repack/`.
 
-A pull request that changes only `repack/` doesn't use upstream's `.github/pull_request_template.md`. That template is for upstream's own changes, and its checklist runs upstream's scripts, which are never run to maintain this fork.
+A pull request that changes only `repack/` uses the headings of upstream's `.github/pull_request_template.md`, with `kind: tooling` and `scopes: -` in the `loom-scope` block. Upstream's scripts are never run to maintain this fork, so leave the checklist items that need them unticked, and say why in a few words. Tick nothing that wasn't done.
 
 ## Checks
 

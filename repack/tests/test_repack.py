@@ -116,6 +116,21 @@ class Case(unittest.TestCase):
         return {"version": version, "tag": tag, "commit": commit or self.upstream, "state": state,
                 "archives": {"a.zip": "0" * 64} if out else {}, "exposure": ["2027-01-15: somewhere"] if out else []}
 
+    def fix_sums(self, folder):
+        """Make SHA256SUMS fit the ZIPs again after a test changed them."""
+        (folder / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(folder.glob("*.zip"))))
+
+    def on_github(self, *rows):
+        """Put these rows on `main` of a stand-in for the fork on GitHub, in a commit that this clone doesn't have."""
+        hub = self.tmp / "github"
+        if not hub.exists():
+            self.git("clone", "-q", str(self.repo), str(hub))
+            with (self.tmp / "gitconfig").open("a") as f:
+                f.write(f'[url "{hub}"]\ninsteadOf = https://github.com/nisavid/loom-skills.git\n')
+        (hub / "repack/releases.json").write_text(json.dumps({"releases": rows}))
+        self.git("-C", str(hub), "commit", "-q", "--allow-empty", "-am", "rows")
+
     def patch(self, name, old, new):
         """Change this copy of a script, to reach a case that small synthetic files can't."""
         path = self.repo / "repack" / name
@@ -321,11 +336,7 @@ class Check(Case):
         change(entries)
         self.zip.unlink()
         repack.write_zip(self.zip, entries)
-        self.fix_sums()
-
-    def fix_sums(self):
-        self.out.joinpath("SHA256SUMS").write_text("".join(
-            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(self.out.glob("*.zip"))))
+        self.fix_sums(self.out)
 
     def check_stops(self, text):
         self.stops(text, "check", "--tag", TAG, "--dir", str(self.out))
@@ -357,7 +368,7 @@ class Check(Case):
         with zipfile.ZipFile(self.zip, "a") as z, warnings.catch_warnings(action="ignore"):
             z.writestr("LICENSE", b"MIT\n")
             z.comment = b"hello"
-        self.fix_sums()
+        self.fix_sums(self.out)
         self.check_stops("listed twice")
         self.check_stops("has a ZIP comment")
 
@@ -368,7 +379,7 @@ class Check(Case):
         start = info.header_offset + 30 + len(info.filename)
         data[start:start + 8] = b"\xff" * 8
         self.zip.write_bytes(data)
-        self.fix_sums()
+        self.fix_sums(self.out)
         self.check_stops("can't be read")
 
     def test_zip_features_that_python_cannot_read(self):
@@ -554,6 +565,15 @@ class Versions(Case):
             self.write("releases.json", {"releases": [row]})
             self.stops(text, "next-version", "--tag", TAG)
 
+    def test_a_withdrawn_version_says_what_was_public(self):
+        version, places = "0.3.1+from.sdk0.3.0-u4", ["2027-01-15: GitHub release; taken down 2027-01-16"]
+        for archives, exposure in (({}, []), ({"a.zip": "0" * 64}, []), ({"a.zip": "0" * 64}, places)):
+            self.write("releases.json", {"releases": [
+                {**self.row(version, "withdrawn"), "archives": archives, "exposure": exposure}]})
+            self.ok("next-version", "--tag", TAG)
+        self.write("releases.json", {"releases": [{**self.row(version, "withdrawn"), "exposure": places}]})
+        self.stops("needs its archives", "next-version", "--tag", TAG)
+
     def test_archives_and_exposure_have_the_right_form(self):
         for archives in ({"a.zip": "oops"}, {"a.zip": 7}, {"a.zip": None}, {"": "0" * 64}, "yes", ["a.zip"]):
             self.write("releases.json", {"releases": [
@@ -630,6 +650,95 @@ class ActionsOff(Case):
         self.stops("couldn't run gh", "actions-off", "--pause", "0", path=self.path_without_gh())
 
 
+class Approved(Case):
+    """check-approved, with a local repository standing in for the fork on GitHub."""
+
+    VERSION = "0.3.1+from.sdk0.3.0-u4"
+
+    def setUp(self):
+        super().setUp()
+        self.built_from, self.out = self.ready(), self.tmp / "out"
+        self.hashes = self.ok("build", "--tag", TAG, "--out", str(self.out))["archives"]
+
+    def approved(self, **changes):
+        return {**self.row(self.VERSION), "archives": self.hashes, **changes}
+
+    def refused(self, text, folder=None):
+        self.stops(text, "check-approved", "--tag", TAG, "--dir", str(folder or self.out))
+
+    def test_the_approved_files_pass_and_no_ref_moves(self):
+        self.on_github(self.approved())
+        refs = self.git("for-each-ref")
+        result = self.ok("check-approved", "--tag", TAG, "--dir", str(self.out))
+        self.assertEqual((result["version"], result["approved"]), (self.VERSION, self.hashes))
+        self.assertEqual(sorted(self.hashes), sorted(p.name for p in self.out.iterdir()))
+        for name, value in self.hashes.items():
+            self.assertEqual(value, hashlib.sha256((self.out / name).read_bytes()).hexdigest())
+        self.assertEqual(self.git("for-each-ref"), refs)
+        self.assertFalse((self.repo / ".git/FETCH_HEAD").exists())
+
+    def test_only_a_candidate_with_recorded_hashes_passes(self):
+        where = {"exposure": ["2027-01-15: somewhere"]}
+        for row, text in ((self.approved(state="withdrawn"), "is withdrawn on main"),
+                          (self.approved(state="published", **where), "is published on main"),
+                          (self.approved(archives={}), "no approval is recorded")):
+            with self.subTest(text):
+                self.on_github(row)
+                self.refused(text)
+        self.on_github()
+        self.refused("is not recorded on main")
+
+    def test_every_approved_hash_must_match(self):
+        for name in self.hashes:
+            with self.subTest(name):
+                self.on_github(self.approved(archives={**self.hashes, name: "0" * 64}))
+                self.refused(f"records as approved: {name}")
+                self.on_github(self.approved(archives={n: h for n, h in self.hashes.items() if n != name}))
+                self.refused(f"records as approved: {name}")
+        self.on_github(self.approved(archives={**self.hashes, "extra.zip": "0" * 64}))
+        self.refused("records as approved: extra.zip")
+
+    def test_a_folder_cannot_vouch_for_itself(self):
+        """ZIPs with the same files but other bytes, and a SHA256SUMS that fits them: valid, but not approved."""
+        self.on_github(self.approved())
+        other = self.tmp / "other"
+        other.mkdir()
+        for path in self.out.glob("*.zip"):
+            with zipfile.ZipFile(path) as old, zipfile.ZipFile(other / path.name, "w") as new:
+                for info in old.infolist():
+                    data, info.compress_type = old.read(info.filename), zipfile.ZIP_STORED
+                    new.writestr(info, data)
+        self.fix_sums(other)
+        self.ok("check", "--tag", TAG, "--dir", str(other))
+        self.refused("records as approved: SHA256SUMS", other)
+
+    def test_github_decides_and_not_this_clone(self):
+        """This clone's `main` and `origin/main` say the opposite."""
+        self.on_github(self.approved(state="withdrawn"))
+        self.write("releases.json", {"releases": [self.approved()]})
+        self.git("update-ref", "refs/remotes/origin/main", self.save())
+        self.git("checkout", "-q", "--detach", self.built_from)
+        self.refused("is withdrawn on main")
+
+    def test_a_broken_record_or_no_answer_stops(self):
+        row = self.approved()
+        for rows, text in (((row, {**row, "state": "withdrawn"}), "only the last row"),
+                           (({**row, "state": "withdrawn"}, row), "the rule gives"),
+                           (({"version": self.VERSION},), "wrong set of fields"), (("x",), "a list of rows")):
+            with self.subTest(text):
+                self.on_github(*rows)
+                self.refused(text)
+        self.git("-C", str(self.tmp / "github"), "branch", "-m", "other")
+        self.refused("git ls-remote failed")
+        shutil.rmtree(self.tmp / "github")
+        self.refused("git ls-remote failed")
+
+    def test_only_the_commit_that_was_built_from_can_check(self):
+        self.on_github(self.approved())
+        self.save()
+        self.refused("RELEASE.json")
+
+
 class Marketplace(Case):
     def test_commit_holds_exact_files_and_moves_nothing(self):
         self.ready()
@@ -657,15 +766,72 @@ class Marketplace(Case):
                    "--parent", self.upstream)
 
     def test_next_release_builds_on_the_last(self):
-        self.ready()
-        self.ok("build", "--tag", TAG, "--out", str(self.tmp / "one"))
-        first = self.ok("marketplace-commit", "--tag", TAG, "--dir", str(self.tmp / "one"))["commit"]
+        first, second = self.releases(2)
+        self.assertEqual(self.git("rev-parse", f"{second}^"), first)
+
+    def releases(self, count):
+        """Marketplace commits for this many releases, each on top of the last."""
+        rows, commits = [], []
+        for n in range(1, count + 1):
+            rows = [self.row(row["version"], "published") for row in rows] + [self.row(f"0.3.{n}+from.sdk0.3.0-u4")]
+            self.ready()
+            self.write("releases.json", {"releases": rows})
+            self.save()
+            out = str(self.tmp / f"release-{n}")
+            self.ok("build", "--tag", TAG, "--out", out)
+            parent = ["--parent", commits[-1]] if commits else []
+            commits.append(self.ok("marketplace-commit", "--tag", TAG, "--dir", out, *parent)["commit"])
+        return commits
+
+    def withdraw(self, number, tip, *states):
+        """Withdraw 0.3.<number> from `tip`, while GitHub's `main` has these states for 0.3.1, 0.3.2, and so on."""
+        places = {"archives": {"a.zip": "0" * 64}, "exposure": ["2027-01-15: somewhere"]}
+        versions = (f"0.3.{n}+from.sdk0.3.0-u4" for n in range(1, len(states) + 1))
+        self.on_github(*({**self.row(*row), **places} for row in zip(versions, states, strict=True)))
+        result = self.ok("marketplace-withdraw", "--version", f"0.3.{number}+from.sdk0.3.0-u4", "--parent", tip)
+        self.assertEqual(self.git("rev-parse", f"{result['commit']}^"), tip)
+        return result
+
+    def test_withdrawing_goes_back_to_the_newest_release_that_still_stands(self):
+        first, second, third = self.releases(3)
+        refs = self.git("for-each-ref")
+        for states, target in ((("published", "published", "published"), second),
+                               (("published", "published", "withdrawn"), second),
+                               (("published", "withdrawn", "candidate"), first)):
+            with self.subTest(states):
+                back = self.withdraw(3, third, *states)
+                trees = [self.git("rev-parse", f"{commit}^{{tree}}") for commit in (back["commit"], target)]
+                self.assertEqual(*trees)
+        self.assertEqual((back["withdrawn"], back["offers"]), ("0.3.3+from.sdk0.3.0-u4", "0.3.1+from.sdk0.3.0-u4"))
+        self.assertEqual(self.git("log", "-1", "--format=%s", back["commit"]),
+                         "Withdraw loom 0.3.3+from.sdk0.3.0-u4; offer 0.3.1+from.sdk0.3.0-u4")
+        self.stops("offers 0.3.1+from.sdk0.3.0-u4, not", "marketplace-withdraw", "--version", back["withdrawn"],
+                   "--parent", back["commit"])
+        again = self.withdraw(1, back["commit"], "published", "withdrawn", "withdrawn")
+        self.assertIsNone(again["offers"])
+        self.assertEqual(self.git("for-each-ref"), refs)
+
+    def test_a_withdrawn_first_release_leaves_no_plugin_and_the_next_one_follows(self):
+        first, = self.releases(1)
+        empty = self.withdraw(1, first, "published")
+        self.assertEqual((empty["offers"], empty["files"]), (None, 2))
+        for path in (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"):
+            catalog = json.loads(self.git("show", f"{empty['commit']}:{path}"))
+            self.assertEqual((catalog["name"], catalog["plugins"]), ("nisavid-loom", []))
+        self.stops("offers no plugin, not", "marketplace-withdraw", "--version", empty["withdrawn"],
+                   "--parent", empty["commit"])
         self.write("releases.json", {"releases": [
-            self.row("0.3.1+from.sdk0.3.0-u4", "published"), self.row("0.3.2+from.sdk0.3.0-u4")]})
+            self.row("0.3.1+from.sdk0.3.0-u4", "withdrawn"), self.row("0.3.2+from.sdk0.3.0-u4")]})
         self.save()
-        self.ok("build", "--tag", TAG, "--out", str(self.tmp / "two"))
-        second = self.ok("marketplace-commit", "--tag", TAG, "--dir", str(self.tmp / "two"), "--parent", first)
-        self.assertEqual(self.git("rev-parse", f"{second['commit']}^"), first)
+        out = str(self.tmp / "next")
+        self.ok("build", "--tag", TAG, "--out", out)
+        following = self.ok("marketplace-commit", "--tag", TAG, "--dir", out, "--parent", empty["commit"])
+        self.assertEqual(self.git("rev-parse", f"{following['commit']}^"), empty["commit"])
+
+    def test_only_the_marketplace_branch_can_be_withdrawn(self):
+        for wrong in (self.upstream, self.git("rev-parse", "HEAD")):
+            self.stops("not a commit of the marketplace branch", "marketplace-withdraw", "--version", "0.3.1",
+                       "--parent", wrong)
 
 
 class Checks(Case):

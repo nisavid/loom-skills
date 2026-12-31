@@ -40,10 +40,10 @@ Three limits keep versions honest:
 |---|---|
 | `version`, `tag`, `commit` | What was built, and from what |
 | `state` | `candidate` until it is published, then `published`. `withdrawn` if it was given up at any point |
-| `archives` | Each file name in the release, with its SHA-256 |
-| `exposure` | Each place where anyone could get it, public or private, with the date: `"2027-01-15: GitHub release repack-v<version>"` |
+| `archives` | Each file name in the release, with its SHA-256. Filled in when the maintainer approves the files, before anything is published |
+| `exposure` | Each place where anyone could get it, public or private, with the date: `"2027-01-15: GitHub release repack-v<version>"`. If it was taken down, also until when |
 
-If a candidate's packages reach anyone and then have to change, mark that row `withdrawn` and add a new one. Only the last row can be a `candidate`, and a `published` row needs its archives and its exposure.
+If a candidate's packages reach anyone and then have to change, [withdraw it](updating.md#withdraw-a-version) and add a new row. Only the last row can be a `candidate`. A `published` row needs its archives and its exposure, and a `withdrawn` row with an exposure needs its archives.
 
 ## What is in a package
 
@@ -73,6 +73,8 @@ Every other file keeps upstream's bytes and its executable bit. `repack.py check
 ## The `marketplace` branch
 
 Plugin tools read this branch. It holds a Claude catalog, a Codex catalog, and the Agent Plugins package unpacked in `plugins/loom/`, which also has everything Claude needs. The catalog's name is `nisavid-loom`. Both catalogs also say that the package is unofficial.
+
+The branch only ever gets new commits on top. When its newest release is withdrawn, a new commit goes back to the files of the newest earlier one that still stands, or, if there is none, leaves only the two catalogs, which then list no plugin. That is the one case where the version that the branch offers goes down.
 
 ## Limits
 

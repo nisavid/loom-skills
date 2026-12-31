@@ -24,10 +24,10 @@ It must report `"actions_enabled": false` and `"workflow_runs": 0`.
 git ls-remote --tags "$UPSTREAM" | python3 repack/repack.py pick
 ```
 
-Then look at the last row of `releases.json`:
+Then look at the last row of `releases.json`. If it is `withdrawn`, for any tag, [see what is public](#see-what-is-public) of its version. If that is more than its tag, finish [the withdrawal](#withdraw-a-version) first.
 
-- **A `candidate` for this tag:** it is recorded but not released. Set `TAG` to it, and go to step 5.
-- **`published`, for this tag:** there is nothing to update. For a fix to the packaging alone, set `TAG` to it, and go to step 4, item 3.
+- **A `candidate` for this tag:** it is recorded, but not released in full. Set `TAG` to it, and [see what is public](#see-what-is-public). If that shows nothing of this version, and its row has no `archives`, go to step 5. Otherwise go on as [If publishing stops](#if-publishing-stops) says.
+- **`published` or `withdrawn`, for this tag:** there is nothing to update. For a fix to the packaging alone, or to release this tag again after a withdrawal, set `TAG` to it, and go to step 4, item 3.
 - **Anything else:** go on here.
 
 Take `tag`, `object`, and `commit` from the output, and fetch the tag under a private name. GitHub copied no tags into this fork, and upstream's tags are never pushed to it.
@@ -73,7 +73,7 @@ git merge-base --is-ancestor "$COMMIT" origin/main && echo "main has it"
 In a separate pull request, cut from the current `origin/main` and squashed:
 
 1. Add the tag to `tags` in `upstream.json`, with its `object` and `commit`.
-2. If the previous row is still a `candidate`, close it. Set it to `published`, with its hashes and exposure, only if it was published. Otherwise set it to `withdrawn`.
+2. If the previous row is still a `candidate`, [see what is public](#see-what-is-public). If that shows nothing of that version, set the row to `withdrawn` here. Otherwise [finish or withdraw it](#if-publishing-stops) before you go on.
 3. Add a row to `releases.json` with the version from `python3 repack/repack.py next-version --tag "$TAG"`, the state `candidate`, and empty `archives` and `exposure`.
 4. Read `display.json` against the new skills. It gives their number and says what they do.
 5. Commit, and run every check. The pull request says what passed, failed, and was skipped:
@@ -93,35 +93,162 @@ python3 repack/repack.py build --tag "$TAG" --out <folder>
 
 No check may fail, and Claude Code's may not be skipped. `build` checks what it wrote against Git before it reports success.
 
-**Stop here.** Give the maintainer the version, the upstream commit, what changed, the sizes, the hashes, and the results of the checks. If the maintainer keeps a local artifact store, copy the three files there by its own instructions.
+**Stop here.** Give the maintainer the version, the upstream commit, the commit of this fork that you built from, what changed, the sizes, the three hashes that `build` prints under `archives`, and the results of the checks. If the maintainer keeps a local artifact store, copy the three files there by its own instructions.
 
 ## 6. Publish
 
-Only after the maintainer approves this version. For the first release, protect the `marketplace` branch and the `repack-v*` tags against deletion and against being moved before you use them.
+Only after the maintainer approves these files, by the version and hashes that you gave. Before the first release, protect the `marketplace` branch against deletion and force pushes, and the `repack-v*` tags against deletion and any update. New commits on `marketplace` must stay possible.
 
-1. Check out the commit that the packages were built from: `repack.revision` in `RELEASE.json`. The commands below fail on any other. Run `actions-off`, and run `pick` again as in step 2: it must not stop.
-2. Write the release notes, outside the clone, from [release-notes.template.md](../release-notes.template.md). Installation steps need a trial install, which needs its own approval. Without one, leave them out.
-3. Tag that same commit as `repack-v<version>`, and push that one tag.
-4. Make the next commit of the `marketplace` branch. For the first release, when the branch doesn't exist yet:
+The order matters: anyone can get the packages from item 8 on, and plugin tools offer them from item 9 on. If you stop anywhere, for any reason, go to [If publishing stops](#if-publishing-stops).
+
+1. **Record the approval.** In a pull request cut from the current `origin/main`, fill in this row's `archives` in `releases.json` with the three hashes. Take them from the message that the maintainer approved, not from the build folder. Leave the state at `candidate`. In the description, name the commit that you built from. Go on when it is merged.
+2. **Go back to the commit that you built from,** which is `repack.revision` in `RELEASE.json`. `check-approved` and `marketplace-commit` stop on any other. Set these again in every new shell:
 
    ```bash
-   python3 repack/repack.py marketplace-commit --tag "$TAG" --dir <folder>
+   UPSTREAM=https://github.com/loom-fun/loom-skills.git
+   TAG=sdkX.Y.Z-uN
+   VERSION=X.Y.P+from.$TAG
+   BUILT=<folder with the three files>
    ```
 
-   For every later release:
+   ```bash
+   git checkout --detach <repack.revision>
+   python3 repack/repack.py actions-off
+   git ls-remote --tags "$UPSTREAM" | python3 repack/repack.py pick
+   ```
+
+3. **Write the release notes,** outside the clone, from [release-notes.template.md](../release-notes.template.md). Installation steps need a trial install, which needs its own approval. Without one, leave them out.
+4. **Prepare the marketplace commit.** This moves no branch. Keep the commit ID that it prints for item 9. If the `marketplace` branch doesn't exist yet:
+
+   ```bash
+   python3 repack/repack.py marketplace-commit --tag "$TAG" --dir "$BUILT"
+   ```
+
+   If it does:
 
    ```bash
    git fetch origin marketplace &&
-     python3 repack/repack.py marketplace-commit --tag "$TAG" --dir <folder> --parent "$(git rev-parse FETCH_HEAD)"
+     python3 repack/repack.py marketplace-commit --tag "$TAG" --dir "$BUILT" --parent "$(git rev-parse FETCH_HEAD)"
    ```
 
-   The command makes a commit and moves no branch. Push the commit ID that it prints, without force: `git push origin <commit>:refs/heads/marketplace`.
-5. Create the GitHub release for the tag, with the three files.
-6. Download the three files into a new folder. Run `repack.py check --tag "$TAG" --dir <new folder>`, and compare the hashes that it prints with the ones you gave the maintainer.
-7. Run `actions-off`.
-8. Set the row in `releases.json` to `published`, with its hashes and exposure, in a pull request.
+5. **Check the approval, and push the tag.** The tag adds no new content, because its commit is already on `main`:
 
-A published release is never changed. To fix one, make a new version.
+   ```bash
+   test -f "$BUILT/loom-$VERSION-claude.zip" &&
+     python3 repack/repack.py check-approved --tag "$TAG" --dir "$BUILT" &&
+     git push origin "HEAD:refs/tags/repack-v$VERSION"
+   ```
+
+   `check-approved` reads `releases.json` from `main` on GitHub at that moment. It stops unless this version is still a `candidate` there, and the three files have exactly the hashes recorded there. If `test` fails, `VERSION` or `BUILT` is wrong.
+6. **Create the GitHub release as a draft.** Only people who can write to this repository see a draft and its files. Run this once: a second run makes a second draft.
+
+   ```bash
+   gh release create "repack-v$VERSION" --repo nisavid/loom-skills --draft --verify-tag \
+     --title "Loom $VERSION" --notes-file <release notes> "${BUILT:?}"/*
+   ```
+
+7. **Download the draft's files.** First, this must list exactly one release for the tag, and it must be a draft:
+
+   ```bash
+   gh release list --repo nisavid/loom-skills --json tagName,isDraft
+   ```
+
+   Then download:
+
+   ```bash
+   DOWNLOADED=<new folder>
+   gh release download "repack-v$VERSION" --repo nisavid/loom-skills --dir "$DOWNLOADED"
+   ```
+
+8. **Check the downloaded files, and publish the release:**
+
+   ```bash
+   test -f "$DOWNLOADED/loom-$VERSION-claude.zip" &&
+     python3 repack/repack.py check-approved --tag "$TAG" --dir "$DOWNLOADED" &&
+     gh release edit "repack-v$VERSION" --repo nisavid/loom-skills --draft=false
+   ```
+
+9. **Check once more, and push the marketplace commit** from item 4, without force:
+
+   ```bash
+   python3 repack/repack.py check-approved --tag "$TAG" --dir "$DOWNLOADED" &&
+     git push origin <commit>:refs/heads/marketplace
+   ```
+
+   If GitHub refuses the push because the branch has moved, find out why, and then make the commit again as in item 4.
+10. **Look at the result** with the commands in [See what is public](#see-what-is-public): the tag at `repack.revision`, one release that isn't a draft, and `marketplace` offering this version. Run `actions-off`.
+11. **Set the row to `published`** in a pull request, with both places in `exposure`: the GitHub release and the `marketplace` branch.
+
+A published release is never changed. To fix one, make a new version. To take one back, [withdraw it](#withdraw-a-version).
+
+## If publishing stops
+
+This is for a stop at any point of step 6, by whoever finds it. First see what is public. Then:
+
+- **If an open pull request withdraws this version, or its row on `main` is already `withdrawn`,** don't finish. Go on with [the withdrawal](#withdraw-a-version).
+- **If publishing was only interrupted,** for example because a connection failed, finish. The approval recorded on `main` still counts.
+- **For any other reason,** or if you don't know the reason, ask the maintainer whether to finish or to withdraw.
+
+### See what is public
+
+```bash
+VERSION=<version>
+git ls-remote origin "refs/tags/repack-v$VERSION" refs/heads/marketplace
+gh release list --repo nisavid/loom-skills --json tagName,isDraft
+gh pr list --repo nisavid/loom-skills --state all
+git fetch origin main && git show FETCH_HEAD:repack/releases.json
+```
+
+If `marketplace` exists, see what it offers. The newest line is the current one:
+
+```bash
+git fetch origin marketplace && git log --format="%H %s" FETCH_HEAD
+```
+
+### Finish
+
+Find the first row that fits, and go on at its item. Before item 5, 6, 7, or 9, repeat items 2 and 4 of step 6. Before item 5 or 6, repeat item 3 too, if the release notes are gone.
+
+| What you see | What anyone can get | Go on at |
+|---|---|---|
+| `marketplace` offers this version | The release's files, and the plugin through `marketplace` | Item 10 |
+| A release that isn't a draft | The release's files | Item 9, after only the second command block of item 7 |
+| A draft | Nothing new | Item 7 |
+| The tag alone | Nothing new | Item 6 |
+| None of these, and the row on `main` has `archives` | Nothing | Item 5 |
+| None of these, and it has none | Nothing | Item 1, or its pull request if that is open |
+
+**If the build folder is gone,** download the files of the release or the draft with the second command block of item 7, and use that folder as `BUILT`. If there is neither, build again at the commit that item 1's pull request names.
+
+Three things can be in the way:
+
+- **A draft lacks a file or has a wrong one, or there are two drafts for the tag.** Delete the drafts, and go on at item 6. `gh release list` must show each one as a draft, because the same command deletes a published release too:
+
+  ```bash
+  gh release delete "repack-v$VERSION" --repo nisavid/loom-skills --yes
+  ```
+
+- **The tag isn't at the commit that you built from.** It can't be moved, so withdraw.
+- **No files with the approved hashes can be had,** or a published release has others. Withdraw, and make a new version.
+
+### Withdraw a version
+
+This also takes back a version that was published in full. Do only the parts that apply, in this order:
+
+1. **Open a pull request that sets the row to `withdrawn`.** Keep the row's `archives`. In `exposure`, give each place where anyone could get the packages, public or private, with the first and last day: `"2027-01-15: GitHub release repack-v<version>, until 2027-01-16"`. If there was none, leave it empty. Merge it last.
+2. **If `marketplace` offers this version,** put it right with a new commit on top, never by force:
+
+   ```bash
+   git fetch origin main && git checkout --detach FETCH_HEAD &&
+     git fetch origin marketplace &&
+     python3 repack/repack.py marketplace-withdraw --version "$VERSION" --parent "$(git rev-parse FETCH_HEAD)"
+   ```
+
+   It stops if the branch offers any other version, for example because this was already done. The commit goes back to the newest earlier release whose row on `main` is still `published`. If there is none, as after the first release, it leaves both catalogs, and they list no plugin. `offers` in the output says which. Push the commit ID that it prints: `git push origin <commit>:refs/heads/marketplace`.
+3. **If there is a GitHub release or a draft,** delete it with the `gh release delete` command above. The tag stays, and is never used again.
+4. **See what is public** once more, run `actions-off`, correct the pull request if anything differs, and merge it. If it is merged already, correct the row in another one.
+
+Tell the maintainer who may still have the packages: withdrawing doesn't reach anyone who already downloaded or installed them. What plugin tools do with an installed copy when the catalog goes back or lists no plugin is untested. The next release gets a new, higher version, and its marketplace commit goes on top of the branch as usual.
 
 ## Check a published release again
 

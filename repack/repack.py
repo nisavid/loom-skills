@@ -2,8 +2,9 @@
 """Build and check the plugin packages of this fork. Standard library only.
 
 Everything is read from Git objects at a recorded upstream commit, never from the working tree. Upstream's files are
-data: nothing from upstream is run or imported. No command pushes, moves a ref, or publishes. `actions-off` is the only
-one that uses the network, and it sends two GET requests to the fork.
+data: nothing from upstream is run or imported. No command pushes, moves a ref, or publishes. Three commands use the
+network, and only read the fork: `actions-off` sends two GET requests, and `check-approved` and `marketplace-withdraw`
+fetch `main`.
 
 Exit 0: one JSON object on stdout. Exit 1: a check stopped the work; the reasons are on stderr. Exit 2: wrong usage.
 """
@@ -187,8 +188,11 @@ def next_version(tag, rows):
     return f"{major}.{minor}.{max([upstream_patch, *patches]) + 1}+from.{tag}"
 
 
-def load_releases(cfg):
-    rows = parse_json((HERE / "releases.json").read_bytes(), "releases.json")["releases"]
+def load_releases(cfg, data=None):
+    """The rows of releases.json, checked: this checkout's, or those in `data`."""
+    rows = parse_json((HERE / "releases.json").read_bytes() if data is None else data, "releases.json").get("releases")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise Stop("releases.json: releases must be a list of rows")
     for i, row in enumerate(rows):
         where = f"releases.json, row {i + 1}"
         if set(row) != {"version", "tag", "commit", "state", "archives", "exposure"}:
@@ -206,6 +210,8 @@ def load_releases(cfg):
             raise Stop(f"{where}: exposure must be a list of texts")
         if row["state"] == "published" and not (archives and exposure):
             raise Stop(f"{where}: a published version needs its archives and its exposure")
+        if row["state"] == "withdrawn" and exposure and not archives:
+            raise Stop(f"{where}: a withdrawn version that anyone could get needs its archives")
         if row["state"] == "candidate" and i != len(rows) - 1:
             raise Stop(f"{where}: only the last row can be a candidate; mark this one published or withdrawn")
         expected = next_version(row["tag"], rows[:i])
@@ -489,6 +495,68 @@ def check_built(folder, tag, test):
     return (cfg, version, files, manifest, display, generated), results
 
 
+def archive_hashes(folder):
+    """The hashes of a checked folder's three files, as a row of releases.json records them."""
+    return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.iterdir())}
+
+
+def releases_on_main(cfg):
+    """(commit, {version: row}) of releases.json on the fork's `main`, as GitHub has it now, not as this clone does."""
+    url = f"https://github.com/{cfg['fork']}.git"
+    main = git("ls-remote", "--exit-code", url, "refs/heads/main").decode().split("\t")[0]
+    git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", url, main)
+    rows = load_releases(cfg, git("cat-file", "blob", f"{main}:{OWN}/releases.json"))
+    return main, {row["version"]: row for row in rows}
+
+
+# ---------------------------------------------------------------- the marketplace branch
+
+def branch_version(cfg, commit):
+    """The version that a commit of the marketplace branch offers. None if its catalogs list no plugin."""
+    files = read_tree(commit)
+    manifest, catalog = files.get(f"plugins/{cfg['plugin']}/{MANIFEST}"), files.get(UPSTREAM_CATALOG)
+    blobs = read_blobs(f[1] for f in (manifest, catalog) if f)
+    if manifest:
+        return parse_json(blobs[manifest[1]], "the branch's manifest").get("version", "")
+    if catalog and parse_json(blobs[catalog[1]], "the branch's catalog").get("plugins") == []:
+        return None
+    raise Stop(f"{commit} is not a commit of the marketplace branch")
+
+
+def catalogs(cfg, display, empty=False):
+    """{path: bytes} of the Claude and Codex catalogs."""
+    source = f"./plugins/{cfg['plugin']}"
+    claude = {"name": CATALOG_NAME, "owner": {"name": CATALOG_OWNER}, "plugins": [
+        {"name": cfg["plugin"], "source": source, "description": display["longDescription"]}]}
+    codex = {"name": CATALOG_NAME, "interface": {"displayName": display["displayName"]}, "plugins": [
+        {"name": cfg["plugin"], "source": {"source": "local", "path": source},
+         "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": display["category"]}]}
+    if empty:
+        claude["plugins"] = codex["plugins"] = []
+    return {UPSTREAM_CATALOG: dump_json(claude), ".agents/plugins/marketplace.json": dump_json(codex)}
+
+
+def branch_commit(files, own, parent, message):
+    """Make a commit from {path: (mode, blob id, size)} and the fork's own {path: bytes}. No ref moves.
+
+    Not made with `git add`, because upstream's .gitattributes and .gitignore come along inside plugins/loom/ and could
+    make `git add` change or skip files.
+    """
+    want = files | {p: ("100644", blob_id(data), len(data)) for p, data in own.items()}
+    with tempfile.TemporaryDirectory() as tmp:
+        index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        for data in own.values():
+            git("hash-object", "-w", "--no-filters", "--stdin", data=data)
+        listing = "".join(f"{mode} {oid}\t{p}\0" for p, (mode, oid, _) in sorted(want.items()))
+        git("update-index", "-z", "--index-info", data=listing.encode(), env=index)
+        tree = git("write-tree", env=index).decode().strip()
+    parents = [] if parent is None else ["-p", parent]
+    commit = git("commit-tree", tree, *parents, data=message.encode()).decode().strip()
+    if read_tree(commit) != want:
+        raise Stop("the commit doesn't hold the checked files")
+    return {"commit": commit, "parent": parent, "files": len(want)}
+
+
 # ---------------------------------------------------------------- commands
 
 def cmd_actions_off(args):
@@ -591,52 +659,69 @@ def cmd_build(args):
         write_zip(out / name, entries)
     sums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(out.iterdir())]
     (out / "SHA256SUMS").write_bytes("".join(sums).encode())  # text mode would write CRLF on Windows
-    return {"version": version, "test_build": args.test, "packages": check_built(out, args.tag, args.test)[1]}
+    results = check_built(out, args.tag, args.test)[1]
+    return {"version": version, "test_build": args.test, "packages": results, "archives": archive_hashes(out)}
 
 
 def cmd_check(args):
-    (_, version, *_), results = check_built(Path(args.dir).resolve(), args.tag, test=False)
-    return {"version": version, "packages": results}
+    folder = Path(args.dir).resolve()
+    (_, version, *_), results = check_built(folder, args.tag, test=False)
+    return {"version": version, "packages": results, "archives": archive_hashes(folder)}
+
+
+def cmd_check_approved(args):
+    """Stop unless the fork's `main`, as GitHub has it now, still approves exactly these files for release.
+
+    The approved hashes come from there and not from the folder, whose own SHA256SUMS can only vouch for itself.
+    """
+    folder = Path(args.dir).resolve()
+    (cfg, version, *_), _ = check_built(folder, args.tag, test=False)
+    main, rows = releases_on_main(cfg)
+    row = rows.get(version)
+    if not row or row["state"] != "candidate":
+        raise Stop(f"{version} is " + (row["state"] if row else "not recorded") + f" on main ({main}), not a candidate")
+    if not row["archives"]:
+        raise Stop(f"{version} has no archives on main ({main}), so no approval is recorded")
+    built, approved = archive_hashes(folder), row["archives"]
+    wrong = sorted(name for name in {*built, *approved} if built.get(name) != approved.get(name))
+    if wrong:
+        raise Stop(*(f"not the file that main ({main}) records as approved: {name}" for name in wrong))
+    return {"version": version, "main": main, "state": row["state"], "approved": approved}
 
 
 def cmd_marketplace_commit(args):
-    """Make the next commit of the marketplace branch, as an object only: no ref moves and nothing is pushed.
-
-    Built from upstream's own Git objects, not with `git add`, because upstream's .gitattributes and .gitignore come
-    along inside plugins/loom/ and could make `git add` change or skip files.
-    """
-    inputs, _ = check_built(Path(args.dir).resolve(), args.tag, test=False)
-    cfg, version, files, _manifest, display, generated = inputs
-    prefix = f"plugins/{cfg['plugin']}"
+    """Make the commit of the marketplace branch that offers a release. No ref moves and nothing is pushed."""
+    (cfg, version, files, _, display, generated), _ = check_built(Path(args.dir).resolve(), args.tag, test=False)
     if args.parent is not None:
-        old = read_tree(args.parent).get(f"{prefix}/{MANIFEST}")
-        if not old:
-            raise Stop(f"{args.parent} is not a commit of the marketplace branch")
-        found = parse_json(read_blobs([old[1]])[old[1]], "the parent's manifest").get("version", "")
-        if not number(found) or number(found) >= number(version):
+        found = branch_version(cfg, args.parent)
+        if found is not None and (not number(found) or number(found) >= number(version)):
             raise Stop(f"{version} doesn't advance the marketplace branch from {found!r}")
-    claude = {"name": CATALOG_NAME, "owner": {"name": CATALOG_OWNER}, "plugins": [
-        {"name": cfg["plugin"], "source": f"./{prefix}", "description": display["longDescription"]}]}
-    codex = {"name": CATALOG_NAME, "interface": {"displayName": display["displayName"]}, "plugins": [
-        {"name": cfg["plugin"], "source": {"source": "local", "path": f"./{prefix}"},
-         "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": display["category"]}]}
-    own = {f"{prefix}/{p}": data for p, data in generated.items()}
-    own |= {".claude-plugin/marketplace.json": dump_json(claude), ".agents/plugins/marketplace.json": dump_json(codex)}
-    want = {f"{prefix}/{p}": f for p, f in files.items()}
-    want |= {p: ("100644", blob_id(data), len(data)) for p, data in own.items()}
-    with tempfile.TemporaryDirectory() as tmp:
-        index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
-        for data in own.values():
-            git("hash-object", "-w", "--no-filters", "--stdin", data=data)
-        listing = "".join(f"{mode} {oid}\t{p}\0" for p, (mode, oid, _) in sorted(want.items()))
-        git("update-index", "-z", "--index-info", data=listing.encode(), env=index)
-        tree = git("write-tree", env=index).decode().strip()
-    parent = [] if args.parent is None else ["-p", args.parent]
+    prefix = f"plugins/{cfg['plugin']}"
+    own = {f"{prefix}/{p}": data for p, data in generated.items()} | catalogs(cfg, display)
     message = f"Release {cfg['plugin']} {version}\n\nUpstream {cfg['repository']} {args.tag}\n"
-    commit = git("commit-tree", tree, *parent, data=message.encode()).decode().strip()
-    if read_tree(commit) != want:
-        raise Stop("the commit doesn't hold the checked files")
-    return {"version": version, "commit": commit, "parent": args.parent, "files": len(want)}
+    files = {f"{prefix}/{p}": f for p, f in files.items()}
+    return {"version": version} | branch_commit(files, own, args.parent, message)
+
+
+def cmd_marketplace_withdraw(args):
+    """Make the commit that takes this version back from the branch's tip. No ref moves and nothing is pushed.
+
+    It goes back to the newest earlier version on the branch that is still `published` on the fork's `main`, or to no
+    plugin at all if there is none, as after the first release.
+    """
+    cfg = load_upstream()
+    now = branch_version(cfg, args.parent)
+    if now != args.version or not number(now):
+        raise Stop(f"{args.parent} offers {now or 'no plugin'}, not {args.version!r}")
+    main, rows = releases_on_main(cfg)
+    files, own, back = {}, catalogs(cfg, load_display(), empty=True), None
+    for commit in git("rev-list", args.parent).decode().split():
+        found = branch_version(cfg, commit)
+        if found in rows and rows[found]["state"] == "published" and number(found) < number(now):
+            files, own, back = read_tree(commit), {}, found
+            break
+    message = f"Withdraw {cfg['plugin']} {now}; offer {back or 'no plugin'}\n"
+    return {"withdrawn": now, "offers": back, "main": main} | branch_commit(files, own, args.parent, message)
 
 
 def main(argv=None):
@@ -665,8 +750,12 @@ def main(argv=None):
     add("build", cmd_build, "write both packages and SHA256SUMS, then check them", tag, test,
         ("--out", {"required": True, "help": "new folder outside the repository"}))
     add("check", cmd_check, "check built packages against Git", tag, folder)
+    add("check-approved", cmd_check_approved, "stop unless main on GitHub approves exactly these files", tag, folder)
     add("marketplace-commit", cmd_marketplace_commit, "make the marketplace commit; moves no ref", tag, folder,
         ("--parent", {"help": "full commit ID of the branch's tip; leave out only for the first release"}))
+    add("marketplace-withdraw", cmd_marketplace_withdraw, "make the commit that takes a release back; moves no ref",
+        ("--version", {"required": True, "help": "the version to withdraw, which the branch must offer now"}),
+        ("--parent", {"required": True, "help": "full commit ID of the branch's tip"}))
     args = parser.parse_args(argv)
     try:
         print(json.dumps(args.run(args), indent=2))
