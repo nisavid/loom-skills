@@ -26,7 +26,7 @@ git ls-remote --tags "$UPSTREAM" | python3 repack/repack.py pick
 
 Then [see what is public](#see-what-is-public), with the version in the last row of `releases.json` on the current `main`. If that shows an unfinished withdrawal, of whatever version, finish [it](#withdraw-a-version) first. If the last row is `published` and names a local artifact store, make sure that the files are there (step 6, item 12), or ask the maintainer if you can't look. Then go by the last row:
 
-- **A `candidate` for this tag:** it is recorded, but not released in full. Set `TAG` to it. If you see nothing of this version, and its row has no `archives`, go to step 5. Otherwise go on as [If publishing stops](#if-publishing-stops) says.
+- **A `candidate` for this tag:** it is recorded, but not released in full. Set `TAG` to it. If you see nothing of this version, and its row has no `archives` and no `exposure`, go to step 5. Otherwise go on as [If publishing stops](#if-publishing-stops) says.
 - **`published` or `withdrawn`, for this tag:** there is nothing to update. For a fix to the packaging alone, to [release another package](versioning-and-packages.md#which-packages-are-released), or to release this tag again after a withdrawal, set `TAG` to it, and go to step 4, item 3.
 - **Anything else:** go on here.
 
@@ -73,7 +73,7 @@ git merge-base --is-ancestor "$COMMIT" origin/main && echo "main has it"
 In a separate pull request, cut from the current `origin/main` and squashed:
 
 1. Add the tag to `tags` in `upstream.json`, with its `object` and `commit`.
-2. If the previous row is still a `candidate`, make sure that [nobody else is at work on it](#6-publish), and [see what is public](#see-what-is-public). If that shows nothing of that version, and its row has no `archives`, set the row to `withdrawn` here. Otherwise [finish or withdraw it](#if-publishing-stops) before you go on.
+2. If the previous row is still a `candidate`, make sure that [nobody else is at work on it](#6-publish), and [see what is public](#see-what-is-public). If that shows nothing of that version, and its row has no `archives` and no `exposure`, set the row to `withdrawn` here. Otherwise [finish or withdraw it](#if-publishing-stops) before you go on; a row with an `exposure` is withdrawn as [Withdraw a version](#withdraw-a-version) says.
 3. Add a row to `releases.json` with the version from `python3 repack/repack.py next-version --tag "$TAG"`, the state `candidate`, and empty `archives` and `exposure`.
 4. Read `display.json` against the new skills. It gives their number and says what they do.
 5. Commit, and run every check. The pull request says what passed, failed, and was skipped:
@@ -101,7 +101,7 @@ python3 repack/repack.py build --tag "$TAG" --unreleased agent-plugins --out <ot
 
 It is built only so that its checksum can be recorded. Never add it to a release, and give it to nobody unless the maintainer approves that.
 
-**Stop here.** Give the maintainer the version, the upstream commit, the commit of this fork that you built from, what changed, the size of the Claude package, the hashes that the first `build` prints under `archives`, and the results of the checks. Those hashes are what the maintainer approves. Record the `sha256` of the other package apart from them, with the commit that you built from, in the ticket for this release, and say there that the package won't be published. Until the approval is recorded (step 6, item 1), the files stay in the build folder, and nobody else gets them.
+**Stop here.** Give the maintainer the version, the upstream commit, the commit of this fork that you built from, what changed, the size of the Claude package, the hashes that the first `build` prints under `archives`, and the results of the checks. Those hashes are what the maintainer approves. Record the `sha256` of the other package apart from them, with the commit that you built from, in the ticket for this release, and say there that the package won't be published. Until the approval is recorded (step 6, item 1), the files stay in the build folder, and nobody else gets them, except in a trial install that the maintainer approved and that is entered in `exposure` on `main`.
 
 ## 6. Publish
 
@@ -111,7 +111,7 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
 
 **Only one person or agent at a time** may publish, finish, or withdraw, whatever the version. Each check shows one moment, so someone else can still push or delete a moment later. Before you take over, make sure that whoever was at work has stopped for good. If you can't tell, ask the maintainer.
 
-1. **Record the approval.** In a pull request cut from the current `origin/main`, with the title `Approve <version>`, fill in this row's `archives` in `releases.json` with exactly those hashes. Take them from the message that the maintainer approved, not from the build folder. Leave the state at `candidate`. In the description, name the commit that you built from. Right before the pull request is merged, check that the ZIPs it approves are for exactly the packages that `RELEASED` on `main` names, none missing and none extra ([See what is public](#see-what-is-public)). If they aren't, don't record the approval: close the pull request if one is open, and go back to step 5 to build again from the current `main`. This also holds for files built before `RELEASED` changed and approved afterward. Go on when the pull request is merged.
+1. **Record the approval.** If the maintainer approved the files on condition that a trial install passes, don't record the approval before it has passed. In a pull request cut from the current `origin/main`, with the title `Approve <version>`, fill in this row's `archives` in `releases.json` with exactly those hashes. Take them from the message that the maintainer approved, not from the build folder. Leave the state at `candidate`. In the description, name the commit that you built from. Right before the pull request is merged, check that the ZIPs it approves are for exactly the packages that `RELEASED` on `main` names, none missing and none extra ([See what is public](#see-what-is-public)). If they aren't, don't record the approval: close the pull request if one is open, and go back to step 5 to build again from the current `main`. This also holds for files built before `RELEASED` changed and approved afterward. Go on when the pull request is merged.
 2. **Go back to the commit that you built from,** which is `repack.revision` in `RELEASE.json`. `check-approved` and `marketplace-commit` stop on any other. That checkout can bring an older version of this page with it. Keep following the page as `main` has it now. Set these again in every new shell:
 
    ```bash
@@ -127,7 +127,7 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
    git ls-remote --tags "$UPSTREAM" | python3 repack/repack.py pick
    ```
 
-3. **Write the release notes,** outside the clone, from [release-notes.template.md](../release-notes.template.md). Installation steps need a trial install, which needs its own approval and, before you make it, an entry in this row's `exposure` on `main`. Without one, leave them out.
+3. **Write the release notes,** outside the clone, from [release-notes.template.md](../release-notes.template.md). Installation steps need a trial install, which needs its own approval and, before you make it, an entry in this row's `exposure` on `main`, with each tried file's name and SHA-256. Without one, leave them out.
 4. **Prepare the marketplace commit.** This moves no branch. Keep the commit ID that it prints for item 9. If the `marketplace` branch doesn't exist yet:
 
    ```bash
@@ -244,7 +244,7 @@ Find the first row that fits, and go on at its item. Before item 5, 6, 7, or 9, 
 | None of these, and the row on `main` has `archives` | Nothing | Item 5 |
 | None of these, and it has none | Nothing | Item 1, with its open pull request if there is one |
 
-**If the build folder is gone,** download the files of the release or the draft with the second command block of item 7, and use that folder as `BUILT`. If there is neither, build again at the commit that the newest pull request with the title `Approve <version>` names.
+**If the build folder is gone,** download the files of the release or the draft with the second command block of item 7, and use that folder as `BUILT`. If there is neither, build again at the commit that the newest pull request with the title `Approve <version>` names. If there is none with that title yet, use the commit named by the pull request that entered the trial install; the rebuilt files must have the hashes in `exposure`.
 
 Three things can be in the way:
 
@@ -261,7 +261,7 @@ Three things can be in the way:
 
 This also takes back a version that was published in full. [Only one person or agent at a time](#6-publish) does this. First [see what is public](#see-what-is-public). Do only the parts that apply, in this order:
 
-1. **Set the row to `withdrawn` in a pull request** from a branch in this repository, with the title `Withdraw <version>`. If one with that title is already open, use it, and correct its row if it differs from what follows. If the row on `main` is already `withdrawn`, open one only if that row needs a change, such as a later last day in `exposure`. Keep the row's `archives`. If a release had other files, add their hashes to its entry in `exposure`. In `exposure`, give each place where anyone could get the packages, public or private, with the first and last day: `"2027-01-15: GitHub release repack-v<version>, until 2027-01-16"`. For `marketplace`, give the last day that it was offered, and say that it is still in the history: `"2027-01-15: marketplace branch, offered until 2027-01-16, still in its history"`. A draft, a trial install, and a local artifact store count too: if the files are still there, say so. If nobody could get them anywhere, leave `exposure` empty. Merge the pull request last.
+1. **Set the row to `withdrawn` in a pull request** from a branch in this repository, with the title `Withdraw <version>`. If one with that title is already open, use it, and correct its row if it differs from what follows. If the row on `main` is already `withdrawn`, open one only if that row needs a change, such as a later last day in `exposure`. Keep the row's `archives`. If it has none because the files were only tried out, fill in each tried file's name and SHA-256 from its entry in `exposure`: the row doesn't load without them. If a release had other files, add their hashes to its entry in `exposure`. In `exposure`, give each place where anyone could get the packages, public or private, with the first and last day: `"2027-01-15: GitHub release repack-v<version>, until 2027-01-16"`. For `marketplace`, give the last day that it was offered, and say that it is still in the history: `"2027-01-15: marketplace branch, offered until 2027-01-16, still in its history"`. A draft, a trial install, and a local artifact store count too: if the files are still there, say so. If nobody could get them anywhere, leave `exposure` empty. Merge the pull request last.
 2. **If `marketplace` offers this version,** put it right with a new commit on top, never by force:
 
    ```bash
