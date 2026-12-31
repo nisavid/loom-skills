@@ -41,7 +41,7 @@ Three limits keep versions honest:
 | `version`, `tag`, `commit` | What was built, and from what |
 | `state` | `candidate` until it is published, then `published`. `withdrawn` if it was given up at any point |
 | `archives` | Each file name in the release, with its SHA-256. Filled in when the maintainer approves the files, before anything is published |
-| `exposure` | Each place where anyone could get it, public or private, with the date: `"2027-01-15: GitHub release repack-v<version>"`. If it was taken down, also until when |
+| `exposure` | Each place where anyone could get it, public or private, with the date: `"2027-01-15: GitHub release repack-v<version>"`. If it was taken down, also until when. The `marketplace` branch keeps every version in its history, so there the end date is when it stopped being offered |
 
 If a candidate's packages reach anyone and then have to change, [withdraw it](updating.md#withdraw-a-version) and add a new row. Only the last row can be a `candidate`. A `published` row needs its archives and its exposure, and a `withdrawn` row with an exposure needs its archives.
 

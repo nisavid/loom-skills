@@ -24,9 +24,9 @@ It must report `"actions_enabled": false` and `"workflow_runs": 0`.
 git ls-remote --tags "$UPSTREAM" | python3 repack/repack.py pick
 ```
 
-Then look at the last row of `releases.json`. If it is `withdrawn`, for any tag, [see what is public](#see-what-is-public) of its version. If that is more than its tag, finish [the withdrawal](#withdraw-a-version) first.
+Then [see what is public](#see-what-is-public), with the version in the last row of `releases.json` on the current `main`. If that shows an unfinished withdrawal, of whatever version, finish [it](#withdraw-a-version) first. Then go by the last row:
 
-- **A `candidate` for this tag:** it is recorded, but not released in full. Set `TAG` to it, and [see what is public](#see-what-is-public). If that shows nothing of this version, and its row has no `archives`, go to step 5. Otherwise go on as [If publishing stops](#if-publishing-stops) says.
+- **A `candidate` for this tag:** it is recorded, but not released in full. Set `TAG` to it. If you see nothing of this version, and its row has no `archives`, go to step 5. Otherwise go on as [If publishing stops](#if-publishing-stops) says.
 - **`published` or `withdrawn`, for this tag:** there is nothing to update. For a fix to the packaging alone, or to release this tag again after a withdrawal, set `TAG` to it, and go to step 4, item 3.
 - **Anything else:** go on here.
 
@@ -73,7 +73,7 @@ git merge-base --is-ancestor "$COMMIT" origin/main && echo "main has it"
 In a separate pull request, cut from the current `origin/main` and squashed:
 
 1. Add the tag to `tags` in `upstream.json`, with its `object` and `commit`.
-2. If the previous row is still a `candidate`, [see what is public](#see-what-is-public). If that shows nothing of that version, set the row to `withdrawn` here. Otherwise [finish or withdraw it](#if-publishing-stops) before you go on.
+2. If the previous row is still a `candidate`, make sure that [nobody else is at work on it](#6-publish), and [see what is public](#see-what-is-public). If that shows nothing of that version, set the row to `withdrawn` here. Otherwise [finish or withdraw it](#if-publishing-stops) before you go on.
 3. Add a row to `releases.json` with the version from `python3 repack/repack.py next-version --tag "$TAG"`, the state `candidate`, and empty `archives` and `exposure`.
 4. Read `display.json` against the new skills. It gives their number and says what they do.
 5. Commit, and run every check. The pull request says what passed, failed, and was skipped:
@@ -101,7 +101,9 @@ Only after the maintainer approves these files, by the version and hashes that y
 
 The order matters: anyone can get the packages from item 8 on, and plugin tools offer them from item 9 on. If you stop anywhere, for any reason, go to [If publishing stops](#if-publishing-stops).
 
-1. **Record the approval.** In a pull request cut from the current `origin/main`, fill in this row's `archives` in `releases.json` with the three hashes. Take them from the message that the maintainer approved, not from the build folder. Leave the state at `candidate`. In the description, name the commit that you built from. Go on when it is merged.
+**Only one person or agent at a time** may publish, finish, or withdraw, whatever the version. Each check shows one moment, so someone else can still push or delete a moment later. Before you take over, make sure that whoever was at work has stopped for good. If you can't tell, ask the maintainer.
+
+1. **Record the approval.** In a pull request cut from the current `origin/main`, with the title `Approve <version>`, fill in this row's `archives` in `releases.json` with the three hashes. Take them from the message that the maintainer approved, not from the build folder. Leave the state at `candidate`. In the description, name the commit that you built from. Go on when it is merged.
 2. **Go back to the commit that you built from,** which is `repack.revision` in `RELEASE.json`. `check-approved` and `marketplace-commit` stop on any other. Set these again in every new shell:
 
    ```bash
@@ -150,7 +152,7 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
 7. **Download the draft's files.** First, this must list exactly one release for the tag, and it must be a draft:
 
    ```bash
-   gh release list --repo nisavid/loom-skills --json tagName,isDraft
+   gh release list --repo nisavid/loom-skills --limit 1000 --json tagName,isDraft
    ```
 
    Then download:
@@ -168,6 +170,8 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
      gh release edit "repack-v$VERSION" --repo nisavid/loom-skills --draft=false
    ```
 
+   If this stops without a message, `test` failed: `VERSION` or `DOWNLOADED` is wrong.
+
 9. **Check once more, and push the marketplace commit** from item 4, without force:
 
    ```bash
@@ -176,14 +180,14 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
    ```
 
    If GitHub refuses the push because the branch has moved, find out why, and then make the commit again as in item 4.
-10. **Look at the result** with the commands in [See what is public](#see-what-is-public): the tag at `repack.revision`, one release that isn't a draft, and `marketplace` offering this version. Run `actions-off`.
-11. **Set the row to `published`** in a pull request, with both places in `exposure`: the GitHub release and the `marketplace` branch.
+10. **Look at the result** with the commands in [See what is public](#see-what-is-public): the tag at `repack.revision`, one release that isn't a draft, and `marketplace` offering this version. Run `actions-off`. If you see an unfinished withdrawal of this version, finish [it](#withdraw-a-version) instead of doing item 11.
+11. **Set the row to `published`** in a pull request, with both places in `exposure`: the GitHub release and the `marketplace` branch. Then, if item 10 showed an unfinished withdrawal of another version, finish [it](#withdraw-a-version).
 
 A published release is never changed. To fix one, make a new version. To take one back, [withdraw it](#withdraw-a-version).
 
 ## If publishing stops
 
-This is for a stop at any point of step 6, by whoever finds it. First see what is public. Then:
+This is for a stop at any point of step 6, by whoever finds it. First make sure that [nobody else is still at work](#6-publish). Then see what is public, and go on:
 
 - **If an open pull request withdraws this version, or its row on `main` is already `withdrawn`,** don't finish. Go on with [the withdrawal](#withdraw-a-version).
 - **If publishing was only interrupted,** for example because a connection failed, finish. The approval recorded on `main` still counts.
@@ -194,16 +198,21 @@ This is for a stop at any point of step 6, by whoever finds it. First see what i
 ```bash
 VERSION=<version>
 git ls-remote origin "refs/tags/repack-v$VERSION" refs/heads/marketplace
-gh release list --repo nisavid/loom-skills --json tagName,isDraft
-gh pr list --repo nisavid/loom-skills --state all
+gh release list --repo nisavid/loom-skills --limit 1000 --json tagName,isDraft
+gh pr list --repo nisavid/loom-skills --state all --limit 1000 --json number,title,state,isCrossRepository \
+  --jq 'map(select(.isCrossRepository | not))'
 git fetch origin main && git show FETCH_HEAD:repack/releases.json
 ```
+
+The `--jq` part leaves out pull requests from other people's forks, because anyone can open one.
 
 If `marketplace` exists, see what it offers. The newest line is the current one:
 
 ```bash
 git fetch origin marketplace && git log --format="%H %s" FETCH_HEAD
 ```
+
+**A withdrawal is unfinished** if an open pull request withdraws the version. It is also unfinished if the version's row on `main` is `withdrawn`, but it still has a release or a draft, or `marketplace` offers it now. Its tag and its place in the history of `marketplace` always stay.
 
 ### Finish
 
@@ -233,9 +242,9 @@ Three things can be in the way:
 
 ### Withdraw a version
 
-This also takes back a version that was published in full. Do only the parts that apply, in this order:
+This also takes back a version that was published in full. [Only one person or agent at a time](#6-publish) does this. First [see what is public](#see-what-is-public). Do only the parts that apply, in this order:
 
-1. **Open a pull request that sets the row to `withdrawn`.** Keep the row's `archives`. In `exposure`, give each place where anyone could get the packages, public or private, with the first and last day: `"2027-01-15: GitHub release repack-v<version>, until 2027-01-16"`. If there was none, leave it empty. Merge it last.
+1. **Open a pull request that sets the row to `withdrawn`,** from a branch in this repository, with the title `Withdraw <version>`. Keep the row's `archives`. In `exposure`, give each place where anyone could get the packages, public or private, with the first and last day: `"2027-01-15: GitHub release repack-v<version>, until 2027-01-16"`. For `marketplace`, give the last day that it was offered, and say that it is still in the history: `"2027-01-15: marketplace branch, offered until 2027-01-16, still in its history"`. If nobody could get them anywhere, leave `exposure` empty. Merge the pull request last.
 2. **If `marketplace` offers this version,** put it right with a new commit on top, never by force:
 
    ```bash
@@ -244,11 +253,12 @@ This also takes back a version that was published in full. Do only the parts tha
      python3 repack/repack.py marketplace-withdraw --version "$VERSION" --parent "$(git rev-parse FETCH_HEAD)"
    ```
 
-   It stops if the branch offers any other version, for example because this was already done. The commit goes back to the newest earlier release whose row on `main` is still `published`. If there is none, as after the first release, it leaves both catalogs, and they list no plugin. `offers` in the output says which. Push the commit ID that it prints: `git push origin <commit>:refs/heads/marketplace`.
+   It stops if the branch offers any other version, for example because this was already done. The commit goes back to the newest earlier release whose row on `main` is still `published`. If there is none, as after the first release, it leaves both catalogs, and they list no plugin. `offers` in the output says which. If it names a version that an open pull request withdraws, don't push. Set `VERSION` to that one, and do parts 3 and 4 for it. Then set `VERSION` back, and run this again. Otherwise, push the commit ID that it prints: `git push origin <commit>:refs/heads/marketplace`.
 3. **If there is a GitHub release or a draft,** delete it with the `gh release delete` command above. The tag stays, and is never used again.
-4. **See what is public** once more, run `actions-off`, correct the pull request if anything differs, and merge it. If it is merged already, correct the row in another one.
+4. **See what is public** once more. If `marketplace` offers this version, or it has a release or a draft, go back to part 2. Then run `actions-off`, correct the pull request if anything differs, and merge it. If it is merged already, correct the row in another one with the same title.
+5. **If you see an unfinished withdrawal of another version,** set `VERSION` to that one, and finish it too, from part 2 on.
 
-Tell the maintainer who may still have the packages: withdrawing doesn't reach anyone who already downloaded or installed them. What plugin tools do with an installed copy when the catalog goes back or lists no plugin is untested. The next release gets a new, higher version, and its marketplace commit goes on top of the branch as usual.
+Tell the maintainer who may still have the packages: withdrawing doesn't reach anyone who already downloaded or installed them. If `marketplace` ever offered the version, anyone can still get the plugin from that branch's history. What plugin tools do with an installed copy when the catalog goes back or lists no plugin is untested. The next release gets a new, higher version, and its marketplace commit goes on top of the branch as usual.
 
 ## Check a published release again
 
