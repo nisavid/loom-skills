@@ -28,7 +28,7 @@ Three limits keep versions honest:
 
 - **A recorded version is never used again,** whatever became of it.
 - **The numeric part always goes up.** Tools that compare versions ignore everything after `+`. For the same reason, an upstream tag older than one already recorded is refused.
-- **Both packages of a release have the same version.**
+- **All packages of a release have the same version.**
 
 `repack.py next-version` applies the rule.
 
@@ -47,16 +47,16 @@ If a candidate's packages reach anyone and then have to change, [withdraw it](up
 
 ## What is in a package
 
-Each release has two ZIP files and a `SHA256SUMS` file:
+The fork can build two packages, each a ZIP file:
 
-| File | For |
-|---|---|
-| `loom-<version>-claude.zip` | Claude |
-| `loom-<version>-agent-plugins.zip` | ChatGPT and other tools that read the Agent Plugins format |
+| Package | For | Released |
+|---|---|---|
+| `claude` | Claude | yes, as `loom-<version>-claude.zip` |
+| `agent-plugins` | ChatGPT, Codex, and other tools that read the Agent Plugins format | [not yet](#which-packages-are-released) |
 
-Both carry upstream's whole repository at the tagged commit, because that is what upstream's own plugin is: its catalog gives the plugin's source as `./`. Some skills also refer to files outside `skills/`.
+A release also has a `SHA256SUMS` file, which lists the released packages. Both packages carry upstream's whole repository at the tagged commit, because that is what upstream's own plugin is: its catalog gives the plugin's source as `./`. Some skills also refer to files outside `skills/`.
 
-The build changes only these files, and records the same list in each package:
+The build changes only these files, and records them in the package's `RELEASE.json`:
 
 | File | Change | Claude | Agent Plugins |
 |---|---|---|---|
@@ -66,19 +66,39 @@ The build changes only these files, and records the same list in each package:
 
 The sentence in `description` says that the package is unofficial. It is `NOTICE` in `repack.py`. The author, the homepage, and every other field stay upstream's.
 
-`RELEASE.json` is the same in both. Its `packages` field says what was changed in each.
+The `packages` field of `RELEASE.json` names the released packages, and says what was changed in each. In a package that is built on its own, it names that one.
 
 Every other file keeps upstream's bytes and its executable bit. `repack.py check` proves that by comparing each file in the ZIP with the ID that Git has for it at the upstream commit.
 
+## Which packages are released
+
+`RELEASED` in `repack.py` decides it, and nothing else does. It names `claude` only. A release holds exactly the packages that `RELEASED` on `main` names when its approval is recorded: those packages are in the release, in `SHA256SUMS`, in the row's `archives`, in `RELEASE.json`, and on the `marketplace` branch. A later change to `RELEASED` doesn't touch what that release holds.
+
+Before any change to `RELEASED` is merged, no version may be half released. If the last row on `main` is a `candidate` with `archives`, [finish or withdraw that version](updating.md#if-publishing-stops) first. This holds for adding and for removing a package.
+
+**The Agent Plugins package waits,** because nobody has installed it in ChatGPT or Codex yet. `repack.py build --unreleased agent-plugins` writes it alone into a folder of its own, with `UNRELEASED` in its name and without `SHA256SUMS`. `check-approved` and `marketplace-commit` stop on that folder, and on any folder that holds more or less than the packages that `RELEASED` in the checked-out commit names, and their `SHA256SUMS`.
+
+Before it can be released:
+
+- A trial install in Codex, and one in the ChatGPT desktop app, each list every skill in the package. Each install needs the maintainer's approval. A trial install waits until the row on `main` for the version that the package was built as has its `archives`, because a `withdrawn` row with an exposure needs them. Before making one, enter it in that row's `exposure` on `main`, with the file name and SHA-256, because `archives` doesn't hold them. An entry looks like `"2027-01-15: trial install in Codex of loom-<version>-UNRELEASED-agent-plugins.zip, SHA-256 <hash>"`.
+- A review of the package, run in Codex, leaves no finding open.
+
+Then make these changes in one reviewed pull request:
+
+1. Add `"agent-plugins"` to `RELEASED`, and change the tests that expect the Claude package alone.
+2. Change this page, the introduction of [AGENTS.md](../AGENTS.md), and the table and the installation line in the [release notes template](../release-notes.template.md). In [updating.md](updating.md#5-build-and-check), take out the separate build, and correct the text around it.
+
+Then release a new version, which holds both packages. Follow [updating.md](updating.md) from the start: its step 2 leads to a new version even if upstream has no newer release. A published release never gets another file.
+
 ## The `marketplace` branch
 
-Plugin tools read this branch. It holds a Claude catalog, a Codex catalog, and the Agent Plugins package unpacked in `plugins/loom/`, which also has everything Claude needs. The catalog's name is `nisavid-loom`. Both catalogs also say that the package is unofficial.
+Plugin tools read this branch. It holds a Claude catalog, and the Claude package unpacked in `plugins/loom/`. The catalog's name is `nisavid-loom`. The catalog's entry also says that the package is unofficial. Once the Agent Plugins package is released, the branch gets a Codex catalog, and `plugins/loom/` gets the root `plugin.json`. That is the only file that the Claude package lacks.
 
-The branch only ever gets new commits on top. When its newest release is withdrawn, a new commit goes back to the files of the newest earlier one that still stands, or, if there is none, leaves only the two catalogs, which then list no plugin. That is the one case where the version that the branch offers goes down.
+The branch only ever gets new commits on top. When its newest release is withdrawn, a new commit goes back to the files and catalogs of the newest earlier one that still stands. An earlier release that lacks a package that `RELEASED` on `main` names now is fine, but if it has a package that `RELEASED` on `main` no longer names, ask the maintainer first whether to withdraw that release too. If no earlier release still stands, the commit holds only the catalogs of the packages that `RELEASED` names then, and they list no plugin. That is the one case where the version that the branch offers goes down.
 
 ## Limits
 
-`repack.py` stops when a package goes over a limit that Claude or OpenAI states:
+`repack.py` stops when either package goes over a limit that Claude or OpenAI states:
 
 | | Claude | Agent Plugins |
 |---|---|---|

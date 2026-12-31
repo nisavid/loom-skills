@@ -11,6 +11,7 @@ It can't vouch for the copy of repack/ that it runs from. AGENTS.md says how to 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -72,17 +73,45 @@ def fork(_args, _tmp):
 
 
 def packages(args, tmp):
-    """Build the newest recorded release twice as a test build. The build checks each package against Git."""
-    tag = repack.load_releases(repack.load_upstream())[-1]["tag"]
-    for name in ("one", "two"):
-        out = argparse.Namespace(tag=tag, out=str(tmp / name), test=True)
-        result = repack.cmd_build(out)
-    for path in (tmp / "one").iterdir():
-        if path.read_bytes() != (tmp / "two" / path.name).read_bytes():
-            raise repack.Stop(f"two builds differ: {path.name}")
+    """Build the newest recorded release twice as a test build, and then each package that isn't released.
+
+    The build checks each package against Git.
+    """
+    tag, built = repack.load_releases(repack.load_upstream())[-1]["tag"], []
+    for kind in (None, *repack.UNRELEASED):
+        one, two = (tmp / (name + (f"-{kind}" if kind else "")) for name in ("one", "two"))
+        for out in (one, two):
+            result = repack.cmd_build(argparse.Namespace(tag=tag, out=str(out), test=True, unreleased=kind))
+        for path in one.iterdir():
+            if path.read_bytes() != (two / path.name).read_bytes():
+                raise repack.Stop(f"two builds differ: {path.name}")
+        built += result["packages"]
     return f"{tag}, built twice with the same bytes; " + "; ".join(
         f"{p['file']}: {p['files']} files, {p['zip_bytes']:,} bytes, {p['identical_to_upstream']} identical to upstream"
-        for p in result["packages"])
+        for p in built)
+
+
+def validation_warnings(text):
+    """Every warning that `claude plugin validate` printed, or all of its output if that isn't in the known form.
+
+    The form is "Found <count> ... warnings:" for each group, then one line for each, which starts with "\u276f". Only a
+    known heading or the result may follow a group: any other line could be the rest of a warning.
+    """
+    lines, sign = [line.strip() for line in text.splitlines() if line.strip()], re.compile("warning|missing", re.I)
+    headings = ("Provides:", "About these checks:")
+    found, announced, inside = [], 0, False
+    for line in lines:
+        if line.startswith("Fix:"):
+            continue
+        if inside and line.startswith("\u276f"):
+            found.append(line[1:].strip())
+        elif head := re.search(r"Found (\d+) .*warnings?:$", line):
+            announced, inside = announced + int(head[1]), True
+        elif "Validation passed" not in line and (sign.search(line) or inside and line not in headings):
+            return lines
+        else:
+            inside = False
+    return found if len(found) == announced and (found or not sign.search(text)) else lines
 
 
 def claude(args, tmp):
@@ -109,8 +138,8 @@ def claude(args, tmp):
     except (OSError, subprocess.TimeoutExpired) as e:
         raise no_result(f"Claude Code didn't run: {e}") from None
     if "Validation passed" in run.stdout and run.returncode == 0:
-        warned = [line.strip() for line in run.stdout.splitlines() if "MISSING" in line or "warning" in line.lower()]
-        return "claude plugin validate passed" + (f", with warnings: {' '.join(warned)}" if warned else "")
+        warned = validation_warnings(f"{run.stdout}\n{run.stderr}")
+        return "claude plugin validate passed" + (f", with warnings: {' | '.join(warned)}" if warned else "")
     if "Validation failed" in run.stdout + run.stderr:
         raise repack.Stop("claude plugin validate failed", *(run.stdout + run.stderr)[-3000:].splitlines())
     said = (run.stderr.strip() or run.stdout.strip() or "nothing").splitlines()[-1]

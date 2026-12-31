@@ -1,12 +1,12 @@
 # Maintaining this fork
 
-This repository is a fork of [loom-fun/loom-skills](https://github.com/loom-fun/loom-skills). It exists to publish upstream's skills as plugin packages for Claude and ChatGPT. It changes nothing in the skills.
+This repository is a fork of [loom-fun/loom-skills](https://github.com/loom-fun/loom-skills). It exists to publish upstream's skills as plugin packages. It changes nothing in the skills. Releases hold the package for Claude. The one for ChatGPT and Codex is built and checked here too, but [isn't released yet](docs/versioning-and-packages.md#which-packages-are-released).
 
 Everything the fork owns is in `repack/`. Every other file on `main` is upstream's, byte for byte.
 
 | Read this | When |
 |---|---|
-| [docs/versioning-and-packages.md](docs/versioning-and-packages.md) | Choosing a version, or changing what goes in a package |
+| [docs/versioning-and-packages.md](docs/versioning-and-packages.md) | Choosing a version, or changing what goes in a package or which packages are released |
 | [docs/updating.md](docs/updating.md) | Bringing in an upstream release, building, publishing, or withdrawing |
 
 ## Rules
