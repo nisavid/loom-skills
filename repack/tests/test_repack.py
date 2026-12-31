@@ -187,7 +187,8 @@ class Build(Case):
                     self.assertEqual(portable["extensions"]["com.openai"]["interface"]["displayName"], "Kit")
                     self.assertLessEqual(set(portable), {"$schema", "name", "version", "description", "author",
                                                          "homepage", "repository", "license", "keywords", "extensions"})
-        subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=out, check=True)
+        self.assertEqual((out / "SHA256SUMS").read_text(), "".join(
+            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(out.glob("*.zip"))))
 
     def test_two_builds_are_identical(self):
         self.ready()
@@ -229,6 +230,8 @@ class Build(Case):
         for change, text in (({"displayName": "x" * 31}, "displayName is 31 characters"),
                              ({"shortDescription": "a\nb"}, "must be one line"),
                              ({"developerName": " "}, "developerName is empty"),
+                             ({"category": None}, "category is empty"), ({"category": 7}, "category is empty"),
+                             ({"category": "a\nb"}, "category must be one line"),
                              ({"logo": "x"}, "wrong set of fields")):
             self.write("display.json", {**good, **change})
             self.save()
@@ -257,6 +260,24 @@ class Build(Case):
         self.ready()
         self.stops("already exists", "build", "--tag", TAG, "--out", str(self.tmp / "home"))
         self.stops("outside the repository", "build", "--tag", TAG, "--out", str(self.repo / "out"))
+        self.stops("can't create", "build", "--tag", TAG, "--out", str(self.tmp / "missing/out"))
+
+    def test_changes_that_the_index_hides_stop_a_real_build(self):
+        self.ready()
+        path = self.repo / "repack/display.json"
+        path.write_text(path.read_text().replace("Kit", "Other"))
+        for flag in ("assume-unchanged", "skip-worktree"):
+            self.git("update-index", f"--{flag}", "repack/display.json")
+            self.stops("repack/display.json", "build", "--tag", TAG, "--out", str(self.tmp / "out"))
+            self.git("update-index", f"--no-{flag}", "repack/display.json")
+        self.git("checkout", "--", "repack/display.json")
+        self.git("config", "core.trustctime", "false")  # then an edit that keeps size and time shows in no index
+        os.utime(path, (1, 1))
+        self.git("status")
+        path.write_text(path.read_text().replace("Kit", "Kat"))
+        os.utime(path, (1, 1))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.stops("repack/display.json", "build", "--tag", TAG, "--out", str(self.tmp / "out"))
 
 
 class Check(Case):
@@ -324,8 +345,29 @@ class Check(Case):
         self.fix_sums()
         self.check_stops("can't be read")
 
+    def test_zip_features_that_python_cannot_read(self):
+        good = self.zip.read_bytes()
+        entry = good.index(b"PK\x01\x02")  # the first entry of the central directory
+        for offset, value in ((6, 99), (10, 97), (10, 93), (46, 0xFF)):  # version, two methods, a name's first byte
+            data = bytearray(good)
+            data[entry + offset] = value
+            if offset == 46:
+                data[entry + 9] |= 8  # says that the name is UTF-8
+            self.zip.write_bytes(data)
+            self.check_stops("can't be read")
+
+    def test_a_published_release_is_checked_from_its_tag(self):
+        self.git("tag", "release")
+        self.write("releases.json", {"releases": [self.row("0.3.1+from.sdk0.3.0-u4", "published")]})
+        self.save()
+        self.check_stops("check out its repack-v<version> tag")
+        self.git("checkout", "-q", "release")
+        self.ok("check", "--tag", TAG, "--dir", str(self.out))
+
     def test_wrong_checksum_file_and_broken_zip(self):
         (self.out / "SHA256SUMS").write_text("")
+        self.check_stops("SHA256SUMS doesn't match")
+        (self.out / "SHA256SUMS").write_bytes(b"\xff")
         self.check_stops("SHA256SUMS doesn't match")
         self.zip.write_bytes(b"not a zip")
         self.check_stops("can't be read")
@@ -405,6 +447,8 @@ class Upstream(Case):
             "description is 1025 characters": {"skills/loom/SKILL.md": skill("loom", "x" * 1025)},
             "skill name used twice": {"skills/loom/SKILL.md": skill("loom-kb")},
             "exceed 64 characters": {"skills/loom/SKILL.md": skill("n" * 60)},
+            "'description' is empty": {"skills/loom/SKILL.md": skill("loom", '""')},
+            "'name' is empty": {"skills/loom/SKILL.md": skill("' '")},
             "isn't a single one-line value": {"skills/loom/SKILL.md": skill("loom", ">\n  folded")},
             "has no instructions": {"skills/loom/SKILL.md": skill("loom", body="")},
             "has no front matter": {"skills/loom/SKILL.md": b"# Loom\n"},
@@ -467,6 +511,16 @@ class Versions(Case):
                           ({**self.row("0.3.1+from.sdk0.3.0-u4"), "state": "published"}, "needs its archives")):
             self.write("releases.json", {"releases": [row]})
             self.stops(text, "next-version", "--tag", TAG)
+
+    def test_archives_and_exposure_have_the_right_form(self):
+        for archives in ({"a.zip": "oops"}, {"a.zip": 7}, {"a.zip": None}, {"": "0" * 64}, "yes", ["a.zip"]):
+            self.write("releases.json", {"releases": [
+                {**self.row("0.3.1+from.sdk0.3.0-u4", "published"), "archives": archives}]})
+            self.stops("archives must give", "next-version", "--tag", TAG)
+        for exposure in ("x", ["x", ""], [7], {"x": "y"}):
+            self.write("releases.json", {"releases": [
+                {**self.row("0.3.1+from.sdk0.3.0-u4", "published"), "exposure": exposure}]})
+            self.stops("exposure must be", "next-version", "--tag", TAG)
 
     def test_an_open_candidate_blocks_the_next_version(self):
         self.write("releases.json", {"releases": [self.row("0.3.1+from.sdk0.3.0-u4")]})
@@ -594,12 +648,27 @@ class Checks(Case):
         self.assertIn(f"those of commit {self.upstream}", text)
         self.assertEqual(self.git("status", "--porcelain"), "")
         for answer in (("no answer", 0), ("Validation passed", 1)):
-            code, text, counts = self.checks("--no-tests", *self.fake_claude(*answer))
+            self.fake_claude(*answer)
+            code, text, counts = self.checks("--no-tests", path=f"{self.tmp}:{self.env['PATH']}")
             self.assertEqual((code, counts), (0, {"passed": 4, "failed": 0, "skipped": 3}), text)
             self.assertIn(f"gave no result (exit {answer[1]}): {answer[0]}", text)
         text = self.checks("--no-tests", "--online", path=self.path_without_gh())[1]
         self.assertIn("SKIPPED: claude: Claude Code isn't installed", text)
         self.assertIn("SKIPPED: actions: gh isn't installed", text)
+
+    def test_a_named_claude_must_give_a_result(self):
+        self.ready()
+        (self.repo / ".git/claude").symlink_to(self.fake_claude("Validation passed")[1])
+        code, text, _ = self.checks("--no-tests", "--claude", ".git/claude")  # exists only from the caller's folder
+        self.assertEqual(code, 0, text)
+        self.assertIn("PASSED: claude", text)
+        (self.tmp / "broken").write_bytes(b"\0")
+        (self.tmp / "broken").chmod(0o755)
+        for named in (self.fake_claude("no answer"), ("--claude", str(self.tmp / "broken")),
+                      ("--claude", "/nonexistent"), ("--claude", "")):
+            code, text, _ = self.checks("--no-tests", *named)
+            self.assertEqual(code, 1, text)
+            self.assertIn("FAILED: claude", text)
 
     def test_a_failure_is_counted_and_the_rest_still_runs(self):
         self.ready()

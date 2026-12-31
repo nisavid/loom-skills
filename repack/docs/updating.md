@@ -87,7 +87,7 @@ In a separate pull request, cut from the current `origin/main` and squashed:
 Fetch, and check out the merged `origin/main`. Run every check there, then build into a new folder outside the clone:
 
 ```bash
-python3 repack/checks.py --online
+python3 repack/checks.py --online --claude <path to Claude Code>
 python3 repack/repack.py build --tag "$TAG" --out <folder>
 ```
 
@@ -122,3 +122,15 @@ Only after the maintainer approves this version. For the first release, protect 
 8. Set the row in `releases.json` to `published`, with its hashes and exposure, in a pull request.
 
 A published release is never changed. To fix one, make a new version.
+
+## Check a published release again
+
+`check` works only at the commit that the packages were built from, because `RELEASE.json` names that commit. In a clean clone with its full history, set `TAG` to the upstream tag in its version, and check out the release's own tag, not a commit that a downloaded file names:
+
+```bash
+git fetch origin "refs/tags/repack-v<version>:refs/tags/repack-v<version>" &&
+  git checkout --detach "repack-v<version>" &&
+  python3 repack/repack.py check --tag "$TAG" --dir <folder with the three files>
+```
+
+Then compare the hashes that it prints with that version's `archives` in `releases.json` on the current `main`.

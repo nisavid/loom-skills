@@ -50,7 +50,7 @@ python3 repack/checks.py --online
 
 Run it from a clean clone of this fork with its full history, on the exact commit under review. It needs Python 3.11 or later and Git. It also uses:
 
-- **Claude Code,** to validate the Claude package. If `claude` on your `PATH` is a wrapper that needs your own settings, give the real program with `--claude <path>`.
+- **Claude Code,** to validate the Claude package. If `claude` on your `PATH` is a wrapper that needs your own settings, give the real program with `--claude <path>`. A program that you name must give a result, or the check fails.
 - **`gh`, signed in, with `--online`,** to confirm that Actions is off.
 
 A check that lacks its tool is reported as skipped. Skipped isn't passed: say so in the pull request. Leave out the paths of your own machine when you copy the output there.
@@ -59,8 +59,10 @@ A check that lacks its tool is reported as skipped. Skipped isn't passed: say so
 
 ```bash
 git fetch origin main &&
-  git diff --exit-code --name-only "$(git merge-base origin/main HEAD)" HEAD -- :/repack && echo "repack/ is unchanged"
+  git diff --exit-code --name-only origin/main HEAD -- :/repack && echo "repack/ is unchanged"
 ```
+
+If it lists a file, run nothing from the pull request. `main` may have moved on since the branch was cut, so merge `origin/main` into the branch, and run the command again. If it still lists a file, stop.
 
 The `fork` check names the commit that `main`'s other files come from. To confirm that upstream has that commit:
 

@@ -14,7 +14,7 @@ A version is `X.Y.P+from.<upstream tag>`, for example `0.3.1+from.sdk0.3.0-u4`.
 - `P` is one more than the highest of upstream's `Z` and every `P` already recorded for the same `X.Y`.
 - The whole upstream tag follows `+from.`, because upstream can release several times for one SDK version.
 
-`P` is this fork's own count. **It isn't the SDK's patch number.** Release notes must say so.
+`P` is this fork's own number. **It is neither the SDK's patch number nor a count of releases.** Release notes must say so.
 
 | Release | Version |
 |---|---|

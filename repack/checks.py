@@ -87,9 +87,12 @@ def packages(args, tmp):
 
 def claude(args, tmp):
     """Have Claude Code validate the Claude package, with an empty home so that it sees no settings or sign-in."""
-    program = args.claude or shutil.which("claude")
+    named = args.claude is not None
+    no_result = repack.Stop if named else Skip  # a program that the caller named must give a result
+    program = shutil.which(args.claude if named else "claude")
     if not program:
-        raise Skip("Claude Code isn't installed")
+        raise no_result(f"can't run {args.claude!r}" if named else "Claude Code isn't installed")
+    program = os.path.abspath(program)  # it starts in another folder
     built = list((tmp / "one").glob("*-claude.zip"))
     if not built:
         raise Skip("no package was built")
@@ -104,14 +107,15 @@ def claude(args, tmp):
         run = subprocess.run([program, "plugin", "validate", str(tmp / "plugin")],  # noqa: S603
                              capture_output=True, text=True, env=env, cwd=tmp, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise Skip(f"Claude Code didn't run: {e}") from None
+        raise no_result(f"Claude Code didn't run: {e}") from None
     if "Validation passed" in run.stdout and run.returncode == 0:
         warned = [line.strip() for line in run.stdout.splitlines() if "MISSING" in line or "warning" in line.lower()]
         return "claude plugin validate passed" + (f", with warnings: {' '.join(warned)}" if warned else "")
     if "Validation failed" in run.stdout + run.stderr:
         raise repack.Stop("claude plugin validate failed", *(run.stdout + run.stderr)[-3000:].splitlines())
     said = (run.stderr.strip() or run.stdout.strip() or "nothing").splitlines()[-1]
-    raise Skip(f"Claude Code gave no result (exit {run.returncode}): {said}; if it is a wrapper, use --claude PATH")
+    raise no_result(f"Claude Code gave no result (exit {run.returncode}): {said}; "
+                    "if it is a wrapper, name the real program with --claude")
 
 
 def actions(args, _tmp):
@@ -130,7 +134,7 @@ CHECKS = [("fork", fork), ("clean", clean), ("records", records), ("tests", test
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--online", action="store_true", help="also confirm on GitHub that Actions is off (needs gh)")
-    parser.add_argument("--claude", metavar="PATH", help="the Claude Code program to use")
+    parser.add_argument("--claude", metavar="PATH", help="the Claude Code program to use; it must give a result")
     parser.add_argument("--no-tests", action="store_true", help="skip the unit tests")
     args = parser.parse_args()
     results = {"passed": [], "failed": [], "skipped": []}

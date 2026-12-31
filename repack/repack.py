@@ -18,7 +18,6 @@ import tempfile
 import time
 import unicodedata
 import zipfile
-import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -52,6 +51,7 @@ DISPLAY_LIMITS = {"displayName": 30, "shortDescription": 30, "longDescription": 
 TAG = re.compile(r"sdk(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-u(0|[1-9]\d*)", re.ASCII)
 VERSION = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\+from\.(sdk[0-9.]+-u\d+)", re.ASCII)
 OID = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 STATES = ("candidate", "published", "withdrawn")
 
 
@@ -194,7 +194,14 @@ def load_releases(cfg):
             raise Stop(f"{where}: state must be one of {', '.join(STATES)}")
         if cfg["tags"].get(row["tag"], {}).get("commit") != row["commit"]:
             raise Stop(f"{where}: tag and commit don't match upstream.json")
-        if row["state"] == "published" and not (row["archives"] and row["exposure"]):
+        archives = row["archives"]
+        if not isinstance(archives, dict) or not all(
+                name and isinstance(value, str) and SHA256.fullmatch(value) for name, value in archives.items()):
+            raise Stop(f"{where}: archives must give each file name with its full SHA-256")
+        exposure = row["exposure"]
+        if not isinstance(exposure, list) or not all(isinstance(entry, str) and entry.strip() for entry in exposure):
+            raise Stop(f"{where}: exposure must be a list of texts")
+        if row["state"] == "published" and not (archives and exposure):
             raise Stop(f"{where}: a published version needs its archives and its exposure")
         if row["state"] == "candidate" and i != len(rows) - 1:
             raise Stop(f"{where}: only the last row can be a candidate; mark this one published or withdrawn")
@@ -209,11 +216,11 @@ def load_display():
     bad = []
     if set(display) != {*DISPLAY_LIMITS, "category"}:
         bad.append("display.json: wrong set of fields")
-    for key, limit in DISPLAY_LIMITS.items():
-        text = display.get(key)
+    for key in (*DISPLAY_LIMITS, "category"):
+        text, limit = display.get(key), DISPLAY_LIMITS.get(key)
         if not isinstance(text, str) or not text.strip():
             bad.append(f"display.json: {key} is empty")
-        elif len(text) > limit:
+        elif limit and len(text) > limit:
             bad.append(f"display.json: {key} is {len(text)} characters; the limit is {limit}")
         elif key != "longDescription" and len(text.splitlines()) != 1:
             bad.append(f"display.json: {key} must be one line")
@@ -270,6 +277,8 @@ def frontmatter(data, path):
                 value = value[1:-1].replace("''", "'") if value[0] == "'" else json.loads(value)
             except ValueError:
                 raise Stop(f"{path}: can't read {key!r}; its escapes aren't plain ones") from None
+        if not value.strip():
+            raise Stop(f"{path}: {key!r} is empty")
         found[key] = value
     if set(found) != {"name", "description"}:
         raise Stop(f"{path} needs both a name and a description")
@@ -415,8 +424,8 @@ def check_zip(kind, path, files, expected):
                         same += 1
             if z.comment:
                 bad.append(f"{path.name}: has a ZIP comment")
-    except (zipfile.BadZipFile, zlib.error, OSError) as e:
-        raise Stop(f"{path.name}: can't be read: {e}") from None
+    except Exception as e:  # zipfile raises many kinds for a file it can't read; none of them may pass
+        raise Stop(f"{path.name}: can't be read: {e!r}") from None
     bad += limit_problems(kind, path.name, path.stat().st_size, sizes)
     if bad:
         raise Stop(*bad)
@@ -428,7 +437,11 @@ def check_zip(kind, path, files, expected):
 def clean_revision():
     """This fork's commit, once repack/ is shown to be exactly what that commit holds."""
     head = git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
-    changed = git("status", "--porcelain", "--untracked-files=all", "--ignored", "--", OWN).decode().splitlines()
+    with tempfile.TemporaryDirectory() as tmp:  # a fresh index: the real one can be told to hide changes
+        index = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        git("read-tree", head, env=index)
+        changed = git("status", "--porcelain", "--untracked-files=all", "--ignored", "--", OWN, env=index)
+    changed = changed.decode().splitlines()
     changed = [line for line in changed if "__pycache__/" not in line]
     if changed:
         raise Stop("repack/ differs from the commit: " + ", ".join(line[3:] for line in changed))
@@ -447,7 +460,8 @@ def plan(tag, test):
             version = rows[-1]["version"]
     else:
         if not rows or rows[-1]["tag"] != tag or rows[-1]["state"] != "candidate":
-            raise Stop(f"the last row of releases.json is not a candidate for {tag}")
+            raise Stop(f"the last row of releases.json is not a candidate for {tag}; "
+                       "to check a published release, check out its repack-v<version> tag")
         version, revision = rows[-1]["version"], clean_revision()
     commit = cfg["tags"][tag]["commit"]
     files = read_tree(commit)
@@ -465,7 +479,7 @@ def check_built(folder, tag, test):
         raise Stop(f"{folder} must hold exactly {', '.join(sorted(names.values()))}, and SHA256SUMS")
     results = [check_zip(kind, folder / name, files, generated) for kind, name in names.items()]
     sums = "".join(f"{r['sha256']}  {r['file']}\n" for r in sorted(results, key=lambda r: r["file"]))
-    if (folder / "SHA256SUMS").read_text() != sums:
+    if (folder / "SHA256SUMS").read_bytes() != sums.encode():
         raise Stop("SHA256SUMS doesn't match the packages")
     return (cfg, version, files, manifest, display, generated), results
 
@@ -561,7 +575,10 @@ def cmd_build(args):
         raise Stop("the output folder must be outside the repository")
     cfg, version, files, _manifest, _display, generated = plan(args.tag, args.test)
     blobs = read_blobs(f[1] for f in files.values())
-    out.mkdir()
+    try:
+        out.mkdir()
+    except OSError as e:
+        raise Stop(f"can't create {out}: {e.strerror}") from None
     for kind, name in package_names(cfg, version, args.test).items():
         entries = {p: (mode, blobs[oid]) for p, (mode, oid, _) in files.items()}
         for path in PACKAGES[kind]["replaced"] + PACKAGES[kind]["added"]:
