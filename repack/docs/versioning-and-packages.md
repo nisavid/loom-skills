@@ -74,11 +74,13 @@ Every other file keeps upstream's bytes and its executable bit. `repack.py check
 
 `RELEASED` in `repack.py` decides it, and nothing else does. A package that it names is in the release, in `SHA256SUMS`, in the row's `archives`, in `RELEASE.json`, and on the `marketplace` branch. It names `claude` only.
 
+Before any change to `RELEASED` is merged, no version may be half released. If the last row on `main` is a `candidate` with `archives`, [finish or withdraw that version](updating.md#if-publishing-stops) first. This holds for adding and for removing a package.
+
 **The Agent Plugins package waits,** because nobody has installed it in ChatGPT or Codex yet. `repack.py build --unreleased agent-plugins` writes it alone into a folder of its own, with `UNRELEASED` in its name and without `SHA256SUMS`. `check-approved` and `marketplace-commit` stop on that folder, and on any folder that holds more or less than the released packages and their `SHA256SUMS`.
 
 Before it can be released:
 
-- A trial install in Codex, and one in the ChatGPT desktop app, each list every skill in the package. Each install needs the maintainer's approval.
+- A trial install in Codex, and one in the ChatGPT desktop app, each list every skill in the package. Each install needs the maintainer's approval. A trial install waits until the row on `main` for the version that the package was built as has its `archives`, because a `withdrawn` row with an exposure needs them. Before making one, enter it in that row's `exposure` on `main`, with the file name and SHA-256, because `archives` doesn't hold them. An entry looks like `"2027-01-15: trial install in Codex of loom-<version>-UNRELEASED-agent-plugins.zip, SHA-256 <hash>"`.
 - A review of the package, run in Codex, leaves no finding open.
 
 Then make these changes in one reviewed pull request:
