@@ -60,9 +60,11 @@ The build changes only these files, and records the same list in each package:
 
 | File | Change | Claude | Agent Plugins |
 |---|---|---|---|
-| `.claude-plugin/plugin.json` | Replaced: upstream's fields, plus `version` | yes | yes |
+| `.claude-plugin/plugin.json` | Replaced: upstream's fields, plus `version`, and one sentence at the end of `description` | yes | yes |
 | `RELEASE.json` | Added: version, upstream commit, and what was changed | yes | yes |
-| `plugin.json` | Added: the Agent Plugins manifest, with the texts from `display.json` | no | yes |
+| `plugin.json` | Added: the Agent Plugins manifest, with the same description, and the texts from `display.json` | no | yes |
+
+The sentence in `description` says that the package is unofficial. It is `NOTICE` in `repack.py`. The author, the homepage, and every other field stay upstream's.
 
 `RELEASE.json` is the same in both. Its `packages` field says what was changed in each.
 
@@ -70,7 +72,7 @@ Every other file keeps upstream's bytes and its executable bit. `repack.py check
 
 ## The `marketplace` branch
 
-Plugin tools read this branch. It holds a Claude catalog, a Codex catalog, and the Agent Plugins package unpacked in `plugins/loom/`, which also has everything Claude needs. The catalog's name is `nisavid-loom`. Both catalogs say that the package is unofficial, because upstream's own manifest, which stays as it is, can't.
+Plugin tools read this branch. It holds a Claude catalog, a Codex catalog, and the Agent Plugins package unpacked in `plugins/loom/`, which also has everything Claude needs. The catalog's name is `nisavid-loom`. Both catalogs also say that the package is unofficial.
 
 ## Limits
 
@@ -84,7 +86,7 @@ Plugin tools read this branch. It holds a Claude catalog, a Codex catalog, and t
 | One file | no separate limit | 100 MiB |
 | Depth of a path | none stated | 20 segments |
 | Skill name, with `loom:` in front | none stated | 64 characters |
-| Description of the plugin or a skill | none stated | 1,024 characters |
+| Description of the plugin, with the added sentence, or of a skill | none stated | 1,024 characters |
 | Display name, short description | not in the package | 30 characters each |
 | Long description, developer name | not in the package | 4,000 and 80 characters |
 
@@ -95,7 +97,7 @@ The sources are [Claude's platform support page](https://claude.com/docs/plugins
 `check-upstream` stops on anything this procedure wasn't reviewed for:
 
 - a new name in the repository's root. Claude Code loads some root folders by itself, such as `hooks/` or `agents/`, so a new one can change what the plugin does;
-- a new field in upstream's plugin manifest, a value there that isn't plain one-line text, or a catalog that no longer points at the whole repository;
+- a new field in upstream's plugin manifest, a value there that isn't plain one-line text, a description that leaves no room for the fork's sentence, or a catalog that no longer points at the whole repository;
 - a missing manifest, catalog, `LICENSE`, or `THIRD_PARTY_NOTICES.md`;
 - a symbolic link, a submodule, or paths that clash where upper and lower case are the same;
 - a skill that isn't directly under `skills/`, or whose name or description doesn't fit the limits.

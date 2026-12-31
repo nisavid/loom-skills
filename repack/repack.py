@@ -33,6 +33,8 @@ NEEDED = (MANIFEST, UPSTREAM_CATALOG, "LICENSE", "THIRD_PARTY_NOTICES.md")
 SCHEMA_URL = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 CATALOG_NAME = "nisavid-loom"
 CATALOG_OWNER = "nisavid"
+# Added to the end of the plugin's description, so that each package itself says that it is unofficial.
+NOTICE = "Neither loom-fun nor AMD makes, endorses, or supports this unofficial package from nisavid/loom-skills."
 
 # What each package changes. Every other file is upstream's, byte for byte and with upstream's mode.
 PACKAGES = {
@@ -46,6 +48,7 @@ LIMITS = {
     "agent-plugins": {"zip": 100 * 10**6, "files": 5000, "unpacked": 512 * 2**20, "entry": 100 * 2**20},
 }
 MAX_SEGMENTS = 20
+DESCRIPTION_LIMIT = 1024  # for the plugin, with NOTICE, and for each skill
 DISPLAY_LIMITS = {"displayName": 30, "shortDescription": 30, "longDescription": 4000, "developerName": 80}
 
 TAG = re.compile(r"sdk(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-u(0|[1-9]\d*)", re.ASCII)
@@ -316,8 +319,9 @@ def check_upstream(cfg, files):
         bad.append(f"{MANIFEST}: the plugin is no longer named {cfg['plugin']}")
     if not author.get("name") or set(author) - {"name", "email", "url"}:
         bad.append(f"{MANIFEST}: author isn't in the expected form")
-    if not 1 <= len(manifest.get("description", "")) <= 1024:
-        bad.append(f"{MANIFEST}: description must have 1 to 1,024 characters")
+    room = DESCRIPTION_LIMIT - len(f" {NOTICE}")
+    if not 1 <= len(manifest.get("description", "")) <= room:
+        bad.append(f"{MANIFEST}: description must have 1 to {room} characters, to leave room for the fork's notice")
     plugins = parse_json(blobs[files[UPSTREAM_CATALOG][1]], UPSTREAM_CATALOG).get("plugins")
     only = plugins[0] if isinstance(plugins, list) and len(plugins) == 1 else None
     if not isinstance(only, dict) or (only.get("name"), only.get("source")) != (cfg["plugin"], "./"):
@@ -336,8 +340,8 @@ def check_upstream(cfg, files):
         names.append(name)
         if len(f"{cfg['plugin']}:{name}") > 64:
             bad.append(f"{path}: plugin and skill name together exceed 64 characters")
-        if len(description) > 1024:
-            bad.append(f"{path}: description is {len(description)} characters; the limit is 1024")
+        if len(description) > DESCRIPTION_LIMIT:
+            bad.append(f"{path}: description is {len(description)} characters; the limit is {DESCRIPTION_LIMIT}")
     bad += [f"skill name used twice: {n}" for n in sorted(set(names)) if names.count(n) > 1]
     bad += [f"skill folder without SKILL.md: skills/{f}" for f in sorted(folders)
             if f"skills/{f}/SKILL.md" not in files]
@@ -355,6 +359,7 @@ def generated_files(cfg, manifest, files, tag, version, display, revision, test)
     """{path: bytes} for the files the fork writes. RELEASE.json is the same in both packages."""
     versioned = {"name": manifest["name"], "version": version}
     versioned |= {key: value for key, value in manifest.items() if key not in versioned}
+    versioned["description"] += f" {NOTICE}"
     portable = {"$schema": SCHEMA_URL, **{key: value for key, value in versioned.items() if key in PORTABLE_KEYS},
                 "extensions": {"com.openai": {"interface": display}}}
     source = cfg["tags"][tag]
@@ -585,7 +590,7 @@ def cmd_build(args):
             entries[path] = ("100644", generated[path])
         write_zip(out / name, entries)
     sums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(out.iterdir())]
-    (out / "SHA256SUMS").write_text("".join(sums))
+    (out / "SHA256SUMS").write_bytes("".join(sums).encode())  # text mode would write CRLF on Windows
     return {"version": version, "test_build": args.test, "packages": check_built(out, args.tag, args.test)[1]}
 
 

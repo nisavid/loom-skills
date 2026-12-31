@@ -176,19 +176,45 @@ class Build(Case):
                 self.assertEqual(z.getinfo("install.sh").external_attr >> 16, stat.S_IFREG | 0o755)
                 manifest = json.loads(z.read(".claude-plugin/plugin.json"))
                 self.assertEqual(manifest.pop("version"), result["version"])
-                self.assertEqual(manifest, MANIFEST)
+                self.assertEqual(manifest, {**MANIFEST, "description": f"{MANIFEST['description']} {repack.NOTICE}"})
                 record = json.loads(z.read("RELEASE.json"))
                 self.assertEqual((record["upstream"]["commit"], record["repack"]["revision"]), (self.upstream, head))
                 self.assertIs(record["test_build"], False)
                 self.assertEqual(record["packages"]["claude"]["replaced"], [".claude-plugin/plugin.json"])
                 if "plugin.json" in extra:
                     portable = json.loads(z.read("plugin.json"))
+                    self.assertEqual({key: portable[key] for key in manifest}, manifest)
                     self.assertEqual(portable["version"], result["version"])
                     self.assertEqual(portable["extensions"]["com.openai"]["interface"]["displayName"], "Kit")
                     self.assertLessEqual(set(portable), {"$schema", "name", "version", "description", "author",
                                                          "homepage", "repository", "license", "keywords", "extensions"})
-        self.assertEqual((out / "SHA256SUMS").read_text(), "".join(
-            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(out.glob("*.zip"))))
+        self.assertEqual((out / "SHA256SUMS").read_bytes(), "".join(
+            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(out.glob("*.zip"))).encode())
+
+    def test_the_notice_says_whose_package_it_is(self):
+        for text in ("unofficial", "nisavid/loom-skills", "loom-fun", "AMD", "makes, endorses, or supports"):
+            self.assertIn(text, repack.NOTICE)
+        self.assertTrue(repack.NOTICE.isprintable())
+
+    def test_windows_line_endings_do_not_reach_the_output(self):
+        self.ready()
+        # On Windows, text mode writes "\n" as "\r\n". Python's own copy of `open` does so wherever os.linesep says it.
+        start = ("import _pyio, builtins, io, os, pathlib, runpy, sys\n"
+                 "real, os.linesep = io.open, '\\r\\n'\n"
+                 "def windows(file, mode='r', *args, **kw):\n"
+                 "    return (real if 'b' in mode else _pyio.open)(file, mode, *args, **kw)\n"
+                 "io.open = builtins.open = windows\n"
+                 "pathlib.Path(sys.argv[1]).write_text('\\n')\n"
+                 "sys.argv = sys.argv[2:]\n"
+                 "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+        build = [str(self.repo / "repack/repack.py"), "build", "--tag", TAG, "--out"]
+        done = subprocess.run([sys.executable, "-c", start, str(self.tmp / "probe"), *build, str(self.tmp / "windows")],
+                              capture_output=True, text=True, env=self.env, cwd=self.tmp)
+        self.assertEqual((self.tmp / "probe").read_bytes(), b"\r\n", "the stand-in for Windows doesn't work")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.ok(*build[1:], str(self.tmp / "here"))
+        for path in (self.tmp / "here").iterdir():
+            self.assertEqual(path.read_bytes(), (self.tmp / "windows" / path.name).read_bytes(), path.name)
 
     def test_two_builds_are_identical(self):
         self.ready()
@@ -394,7 +420,7 @@ class Upstream(Case):
     def test_manifest_changes_stop(self):
         cases = {"new field: version": {**MANIFEST, "version": "1.0.0"},
                  "new field: hooks": {**MANIFEST, "hooks": "./x.json"},
-                 "must have 1 to 1,024": {**MANIFEST, "description": "x" * 1025},
+                 "must have 1 to": {**MANIFEST, "description": ""},
                  "no longer named loom": {**MANIFEST, "name": "weft"}}
         for text, manifest in cases.items():
             with self.subTest(text):
@@ -408,6 +434,22 @@ class Upstream(Case):
                 self.upstream_stops("isn't plain one-line text", lambda f, c=change: f.update(
                     {repack.MANIFEST: json.dumps({**MANIFEST, **c}).encode()}))
         self.upstream_stops("duplicate key", lambda f: f.update({repack.MANIFEST: b'{"name": "loom", "name": "x"}'}))
+
+    def test_description_must_leave_room_for_the_notice(self):
+        def use(size):
+            text = json.dumps({**MANIFEST, "description": "x" * size}).encode()
+            self.upstream = self.changed_upstream(lambda f: f.update({repack.MANIFEST: text}))
+            self.record_tag(self.upstream)
+            self.ready()
+        build = ("build", "--tag", TAG, "--out", str(self.tmp / "out"))
+        room = 1024 - len(" ") - len(repack.NOTICE)
+        use(room + 1)
+        self.stops("to leave room", "check-upstream", "--commit", self.upstream)
+        self.stops("to leave room", *build)
+        use(room)
+        self.ok(*build)
+        with zipfile.ZipFile(next((self.tmp / "out").glob("*-claude.zip"))) as z:
+            self.assertEqual(len(json.loads(z.read(repack.MANIFEST))["description"]), 1024)
 
     def test_narrower_upstream_plugin_stops(self):
         whole = CATALOG["plugins"][0]

@@ -40,6 +40,8 @@ Dependabot stays off too. It can run even while Actions is off.
 - A change to `repack/` is squashed.
 - A pull request that brings in upstream commits is merged with a merge commit, never squashed, so that upstream's commits keep their identity. It carries no change to `repack/`.
 
+A pull request that changes only `repack/` doesn't use upstream's `.github/pull_request_template.md`. That template is for upstream's own changes, and its checklist runs upstream's scripts, which are never run to maintain this fork.
+
 ## Checks
 
 One command runs every check on the current commit, and prints what passed, failed, and was skipped:
@@ -48,7 +50,9 @@ One command runs every check on the current commit, and prints what passed, fail
 python3 repack/checks.py --online
 ```
 
-Run it from a clean clone of this fork with its full history, on the exact commit under review. It needs Python 3.11 or later and Git. It also uses:
+Run it from a clean clone of this fork with its full history, on the exact commit under review. It runs and is tested on Linux, on x86-64, and needs Python 3.11 or later and Git. macOS and Windows Subsystem for Linux are untested. Native Windows isn't supported: the tests use shell scripts and Unix-style paths, so they can't pass there.
+
+The command also uses:
 
 - **Claude Code,** to validate the Claude package. If `claude` on your `PATH` is a wrapper that needs your own settings, give the real program with `--claude <path>`. A program that you name must give a result, or the check fails.
 - **`gh`, signed in, with `--online`,** to confirm that Actions is off.
