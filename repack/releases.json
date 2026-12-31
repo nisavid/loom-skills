@@ -6,7 +6,9 @@
       "commit": "ccb275c0b1ab63607418b4fd886d4fd1da19a2a1",
       "state": "candidate",
       "archives": {},
-      "exposure": []
+      "exposure": [
+        "2027-01-01: trial install in Claude Code, in a throwaway profile, of loom-0.3.1+from.sdk0.3.0-u4-claude.zip, SHA-256 28990a9f08818f2241088c39b5cd091c010de5ff15be05e047846ba909ecd6b8"
+      ]
     }
   ]
 }
