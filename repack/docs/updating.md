@@ -111,7 +111,7 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
 
 **Only one person or agent at a time** may publish, finish, or withdraw, whatever the version. Each check shows one moment, so someone else can still push or delete a moment later. Before you take over, make sure that whoever was at work has stopped for good. If you can't tell, ask the maintainer.
 
-1. **Record the approval.** In a pull request cut from the current `origin/main`, with the title `Approve <version>`, fill in this row's `archives` in `releases.json` with exactly those hashes. Take them from the message that the maintainer approved, not from the build folder. Leave the state at `candidate`. In the description, name the commit that you built from. Right before the pull request is merged, check that every ZIP it approves is of a package that `RELEASED` on `main` names ([See what is public](#see-what-is-public)). If one isn't, don't record the approval: close the pull request if one is open, and go back to step 5 to build again from the current `main`. This also holds for files built before `RELEASED` changed and approved afterward. Go on when the pull request is merged.
+1. **Record the approval.** In a pull request cut from the current `origin/main`, with the title `Approve <version>`, fill in this row's `archives` in `releases.json` with exactly those hashes. Take them from the message that the maintainer approved, not from the build folder. Leave the state at `candidate`. In the description, name the commit that you built from. Right before the pull request is merged, check that the ZIPs it approves are for exactly the packages that `RELEASED` on `main` names, none missing and none extra ([See what is public](#see-what-is-public)). If they aren't, don't record the approval: close the pull request if one is open, and go back to step 5 to build again from the current `main`. This also holds for files built before `RELEASED` changed and approved afterward. Go on when the pull request is merged.
 2. **Go back to the commit that you built from,** which is `repack.revision` in `RELEASE.json`. `check-approved` and `marketplace-commit` stop on any other. That checkout can bring an older version of this page with it. Keep following the page as `main` has it now. Set these again in every new shell:
 
    ```bash
@@ -201,7 +201,7 @@ This is for a stop at any point of step 6, by whoever finds it. First make sure 
 
 - **If a pull request with the title `Withdraw <version>` is open for this version, or its row on `main` is already `withdrawn`,** don't finish. Go on with [the withdrawal](#withdraw-a-version).
 - **If the row on `main` is still a `candidate`, and its `archives` name a ZIP of a package that `RELEASED` on `main` doesn't name,** don't finish. The approval recorded on `main` no longer counts. [Withdraw the version](#withdraw-a-version), and make a new one.
-- **If publishing was only interrupted,** for example because a connection failed, finish. The approval recorded on `main` still counts.
+- **If publishing was only interrupted,** for example because a connection failed, finish. The approval recorded on `main` still counts, even if `RELEASED` on `main` has gained a package since. The row's `archives` then lack it, and it comes in the next version.
 - **For any other reason,** or if you don't know the reason, ask the maintainer whether to finish or to withdraw.
 
 ### See what is public
@@ -244,7 +244,7 @@ Find the first row that fits, and go on at its item. Before item 5, 6, 7, or 9, 
 | None of these, and the row on `main` has `archives` | Nothing | Item 5 |
 | None of these, and it has none | Nothing | Item 1, with its open pull request if there is one |
 
-**If the build folder is gone,** download the files of the release or the draft with the second command block of item 7, and use that folder as `BUILT`. If there is neither, build again at the commit that item 1's pull request names.
+**If the build folder is gone,** download the files of the release or the draft with the second command block of item 7, and use that folder as `BUILT`. If there is neither, build again at the commit that the newest pull request with the title `Approve <version>` names.
 
 Three things can be in the way:
 

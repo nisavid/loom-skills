@@ -72,11 +72,11 @@ Every other file keeps upstream's bytes and its executable bit. `repack.py check
 
 ## Which packages are released
 
-`RELEASED` in `repack.py` decides it, and nothing else does. A package that it names is in the release, in `SHA256SUMS`, in the row's `archives`, in `RELEASE.json`, and on the `marketplace` branch. It names `claude` only.
+`RELEASED` in `repack.py` decides it, and nothing else does. It names `claude` only. A release holds exactly the packages that `RELEASED` on `main` names when its approval is recorded: those packages are in the release, in `SHA256SUMS`, in the row's `archives`, in `RELEASE.json`, and on the `marketplace` branch. A later change to `RELEASED` doesn't touch what that release holds.
 
 Before any change to `RELEASED` is merged, no version may be half released. If the last row on `main` is a `candidate` with `archives`, [finish or withdraw that version](updating.md#if-publishing-stops) first. This holds for adding and for removing a package.
 
-**The Agent Plugins package waits,** because nobody has installed it in ChatGPT or Codex yet. `repack.py build --unreleased agent-plugins` writes it alone into a folder of its own, with `UNRELEASED` in its name and without `SHA256SUMS`. `check-approved` and `marketplace-commit` stop on that folder, and on any folder that holds more or less than the released packages and their `SHA256SUMS`.
+**The Agent Plugins package waits,** because nobody has installed it in ChatGPT or Codex yet. `repack.py build --unreleased agent-plugins` writes it alone into a folder of its own, with `UNRELEASED` in its name and without `SHA256SUMS`. `check-approved` and `marketplace-commit` stop on that folder, and on any folder that holds more or less than the packages that `RELEASED` in the checked-out commit names, and their `SHA256SUMS`.
 
 Before it can be released:
 
@@ -94,7 +94,7 @@ Then release a new version, which holds both packages. Follow [updating.md](upda
 
 Plugin tools read this branch. It holds a Claude catalog, and the Claude package unpacked in `plugins/loom/`. The catalog's name is `nisavid-loom`. The catalog's entry also says that the package is unofficial. Once the Agent Plugins package is released, the branch gets a Codex catalog, and `plugins/loom/` gets the root `plugin.json`. That is the only file that the Claude package lacks.
 
-The branch only ever gets new commits on top. When its newest release is withdrawn, a new commit goes back to the files and catalogs of the newest earlier one that still stands, whichever packages that one had. If there is none, the commit holds only the catalogs of the packages that `RELEASED` names then, and they list no plugin. That is the one case where the version that the branch offers goes down.
+The branch only ever gets new commits on top. When its newest release is withdrawn, a new commit goes back to the files and catalogs of the newest earlier one that still stands. An earlier release that lacks a package that `RELEASED` on `main` names now is fine, but if it has a package that `RELEASED` on `main` no longer names, ask the maintainer first whether to withdraw that release too. If no earlier release still stands, the commit holds only the catalogs of the packages that `RELEASED` names then, and they list no plugin. That is the one case where the version that the branch offers goes down.
 
 ## Limits
 
