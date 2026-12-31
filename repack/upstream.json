@@ -1,0 +1,37 @@
+{
+  "repository": "loom-fun/loom-skills",
+  "fork": "nisavid/loom-skills",
+  "plugin": "loom",
+  "tags": {
+    "sdk0.3.0-u4": {
+      "object": "ccb275c0b1ab63607418b4fd886d4fd1da19a2a1",
+      "commit": "ccb275c0b1ab63607418b4fd886d4fd1da19a2a1"
+    }
+  },
+  "top_level": [
+    ".claude-plugin",
+    ".gitattributes",
+    ".github",
+    ".gitignore",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "LICENSE",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "docs",
+    "fleet",
+    "install.sh",
+    "scripts",
+    "skills",
+    "tests"
+  ],
+  "manifest_keys": [
+    "author",
+    "description",
+    "homepage",
+    "keywords",
+    "license",
+    "name",
+    "repository"
+  ]
+}

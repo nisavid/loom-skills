@@ -1,0 +1,7 @@
+{
+  "displayName": "Loom (unofficial package)",
+  "shortDescription": "Skills for AMD Loom",
+  "longDescription": "This package holds eleven skills for AMD Loom (hrx-loom and loom-serve) on AMD GPUs and NPUs, such as Strix Halo and the Radeon AI PRO R9700. Use the skills to install Loom and its model catalog, fetch and serve catalog models, and run the Loom Playground web UI. You can port GGUF LLMs and diffusers text-to-image models to Loom. Other skills cover roofline analysis, optimizing ports while checking correctness, and benchmarking against llama.cpp ROCm or stable-diffusion.cpp. You can also use the Loom knowledge base, maintain and publish model cards, and migrate model cards and skills to a new SDK release. This package is an unofficial repack of loom-fun's skills from loom-fun/loom-skills on GitHub, with the skills unchanged. Neither loom-fun nor AMD makes, endorses, or supports this package.",
+  "developerName": "nisavid",
+  "category": "Developer Tools"
+}
