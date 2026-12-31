@@ -24,7 +24,7 @@ It must report `"actions_enabled": false` and `"workflow_runs": 0`.
 git ls-remote --tags "$UPSTREAM" | python3 repack/repack.py pick
 ```
 
-Then [see what is public](#see-what-is-public), with the version in the last row of `releases.json` on the current `main`. If that shows an unfinished withdrawal, of whatever version, finish [it](#withdraw-a-version) first. Then go by the last row:
+Then [see what is public](#see-what-is-public), with the version in the last row of `releases.json` on the current `main`. If that shows an unfinished withdrawal, of whatever version, finish [it](#withdraw-a-version) first. If the last row is `published` and names a local artifact store, make sure that the files are there (step 6, item 12), or ask the maintainer if you can't look. Then go by the last row:
 
 - **A `candidate` for this tag:** it is recorded, but not released in full. Set `TAG` to it. If you see nothing of this version, and its row has no `archives`, go to step 5. Otherwise go on as [If publishing stops](#if-publishing-stops) says.
 - **`published` or `withdrawn`, for this tag:** there is nothing to update. For a fix to the packaging alone, or to release this tag again after a withdrawal, set `TAG` to it, and go to step 4, item 3.
@@ -73,7 +73,7 @@ git merge-base --is-ancestor "$COMMIT" origin/main && echo "main has it"
 In a separate pull request, cut from the current `origin/main` and squashed:
 
 1. Add the tag to `tags` in `upstream.json`, with its `object` and `commit`.
-2. If the previous row is still a `candidate`, make sure that [nobody else is at work on it](#6-publish), and [see what is public](#see-what-is-public). If that shows nothing of that version, set the row to `withdrawn` here. Otherwise [finish or withdraw it](#if-publishing-stops) before you go on.
+2. If the previous row is still a `candidate`, make sure that [nobody else is at work on it](#6-publish), and [see what is public](#see-what-is-public). If that shows nothing of that version, and its row has no `archives`, set the row to `withdrawn` here. Otherwise [finish or withdraw it](#if-publishing-stops) before you go on.
 3. Add a row to `releases.json` with the version from `python3 repack/repack.py next-version --tag "$TAG"`, the state `candidate`, and empty `archives` and `exposure`.
 4. Read `display.json` against the new skills. It gives their number and says what they do.
 5. Commit, and run every check. The pull request says what passed, failed, and was skipped:
@@ -93,7 +93,7 @@ python3 repack/repack.py build --tag "$TAG" --out <folder>
 
 No check may fail, and Claude Code's may not be skipped. `build` checks what it wrote against Git before it reports success.
 
-**Stop here.** Give the maintainer the version, the upstream commit, the commit of this fork that you built from, what changed, the sizes, the three hashes that `build` prints under `archives`, and the results of the checks. If the maintainer keeps a local artifact store, copy the three files there by its own instructions.
+**Stop here.** Give the maintainer the version, the upstream commit, the commit of this fork that you built from, what changed, the sizes, the three hashes that `build` prints under `archives`, and the results of the checks. Until the approval is recorded (step 6, item 1), the files stay in the build folder, and nobody else gets them.
 
 ## 6. Publish
 
@@ -119,7 +119,7 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
    git ls-remote --tags "$UPSTREAM" | python3 repack/repack.py pick
    ```
 
-3. **Write the release notes,** outside the clone, from [release-notes.template.md](../release-notes.template.md). Installation steps need a trial install, which needs its own approval. Without one, leave them out.
+3. **Write the release notes,** outside the clone, from [release-notes.template.md](../release-notes.template.md). Installation steps need a trial install, which needs its own approval and, before you make it, an entry in this row's `exposure` on `main`. Without one, leave them out.
 4. **Prepare the marketplace commit.** This moves no branch. Keep the commit ID that it prints for item 9. If the `marketplace` branch doesn't exist yet:
 
    ```bash
@@ -181,8 +181,9 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
    ```
 
    If GitHub refuses the push because the branch has moved, find out why, and then make the commit again as in item 4.
-10. **Look at the result** with the commands in [See what is public](#see-what-is-public): the tag at `repack.revision`, one release that isn't a draft, and `marketplace` offering this version. Run `actions-off`. If you see an unfinished withdrawal of this version, finish [it](#withdraw-a-version) instead of doing item 11.
-11. **Set the row to `published`** in a pull request, with both places in `exposure`: the GitHub release and the `marketplace` branch. Then, if item 10 showed an unfinished withdrawal of another version, finish [it](#withdraw-a-version).
+10. **Look at the result** with the commands in [See what is public](#see-what-is-public): the tag at `repack.revision`, one release that isn't a draft, and `marketplace` offering this version. Run `actions-off`. If you see an unfinished withdrawal of this version, finish [it](#withdraw-a-version) instead of going on.
+11. **Set the row to `published`,** if it isn't yet, in a pull request, with every place in `exposure`: the GitHub release, from the day of its draft, the `marketplace` branch, any trial install that was really made, with its real days, and any local artifact store (item 12). Go on when it is merged. Then, if item 10 showed an unfinished withdrawal of another version, finish [it](#withdraw-a-version).
+12. **If the maintainer keeps a local artifact store,** copy the three files there now, by its own instructions. If you can't, or not on the day that the row gives, correct the row.
 
 A published release is never changed. To fix one, make a new version. To take one back, [withdraw it](#withdraw-a-version).
 
@@ -199,7 +200,7 @@ This is for a stop at any point of step 6, by whoever finds it. First make sure 
 ```bash
 VERSION=<version>
 git ls-remote origin "refs/tags/repack-v$VERSION" refs/heads/marketplace
-gh release list --repo nisavid/loom-skills --limit 1000 --json tagName,isDraft \
+gh release list --repo nisavid/loom-skills --limit 1000 --json tagName,isDraft,publishedAt \
   --jq 'if length >= 1000 then error("the list is full, so it may be cut off") else . end'
 gh pr list --repo nisavid/loom-skills --state all --limit 1000 --json number,title,state,isCrossRepository \
   --jq 'if length >= 1000 then error("the list is full, so it may be cut off") else map(select(.isCrossRepository | not)) end'
@@ -213,6 +214,8 @@ If `marketplace` exists, see what it offers. The newest line is the current one:
 ```bash
 git fetch origin marketplace && git log --format="%H %s" FETCH_HEAD
 ```
+
+None of this shows the day of a draft or of a push to `marketplace`, a draft that was deleted, whether a trial install was made or is still there, or a copy in a local artifact store. When you fill in `exposure`, ask the maintainer about them.
 
 **A withdrawal is unfinished** if a pull request with the title `Withdraw <version>` is open. It is also unfinished if the version's row on `main` is `withdrawn`, but it still has a release or a draft, or `marketplace` offers it now. Its tag and its place in the history of `marketplace` always stay.
 
@@ -246,7 +249,7 @@ Three things can be in the way:
 
 This also takes back a version that was published in full. [Only one person or agent at a time](#6-publish) does this. First [see what is public](#see-what-is-public). Do only the parts that apply, in this order:
 
-1. **Set the row to `withdrawn` in a pull request** from a branch in this repository, with the title `Withdraw <version>`. If one with that title is already open, use it, and correct its row if it differs from what follows. If the row on `main` is already `withdrawn`, open one only if that row needs a change, such as a later last day in `exposure`. Keep the row's `archives`. In `exposure`, give each place where anyone could get the packages, public or private, with the first and last day: `"2027-01-15: GitHub release repack-v<version>, until 2027-01-16"`. For `marketplace`, give the last day that it was offered, and say that it is still in the history: `"2027-01-15: marketplace branch, offered until 2027-01-16, still in its history"`. If nobody could get them anywhere, leave `exposure` empty. Merge the pull request last.
+1. **Set the row to `withdrawn` in a pull request** from a branch in this repository, with the title `Withdraw <version>`. If one with that title is already open, use it, and correct its row if it differs from what follows. If the row on `main` is already `withdrawn`, open one only if that row needs a change, such as a later last day in `exposure`. Keep the row's `archives`. If a release had other files, add their hashes to its entry in `exposure`. In `exposure`, give each place where anyone could get the packages, public or private, with the first and last day: `"2027-01-15: GitHub release repack-v<version>, until 2027-01-16"`. For `marketplace`, give the last day that it was offered, and say that it is still in the history: `"2027-01-15: marketplace branch, offered until 2027-01-16, still in its history"`. A draft, a trial install, and a local artifact store count too: if the files are still there, say so. If nobody could get them anywhere, leave `exposure` empty. Merge the pull request last.
 2. **If `marketplace` offers this version,** put it right with a new commit on top, never by force:
 
    ```bash
@@ -260,7 +263,7 @@ This also takes back a version that was published in full. [Only one person or a
 4. **See what is public** once more. If `marketplace` offers this version, or it has a release or a draft, go back to part 2. Then run `actions-off`. If the pull request is open, correct it if anything differs, and merge it. If none is open, and the row on `main` needs a change, open one as in part 1, and merge it.
 5. **If you see an unfinished withdrawal of another version,** set `VERSION` to that one, and finish it too, from part 1 on.
 
-Tell the maintainer who may still have the packages: withdrawing doesn't reach anyone who already downloaded or installed them. If `marketplace` ever offered the version, anyone can still get the plugin from that branch's history. What plugin tools do with an installed copy when the catalog goes back or lists no plugin is untested. The next release gets a new, higher version, and its marketplace commit goes on top of the branch as usual.
+Tell the maintainer who may still have the packages: withdrawing doesn't reach anyone who already downloaded or installed them, or a copy in a local artifact store. If `marketplace` ever offered the version, anyone can still get the plugin from that branch's history. What plugin tools do with an installed copy when the catalog goes back or lists no plugin is untested. The next release gets a new, higher version, and its marketplace commit goes on top of the branch as usual.
 
 ## Check a published release again
 
