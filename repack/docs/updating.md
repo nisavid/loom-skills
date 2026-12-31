@@ -1,6 +1,6 @@
 # Updating and releasing
 
-Do this only when the maintainer asks. An update ends with checked packages on your machine; publishing them needs a separate yes.
+Do this only when the maintainer asks. An update ends with checked packages on your machine; publishing a release needs a separate yes.
 
 Stop and tell the maintainer when a command below stops, when a result isn't what this page says, or when a step would need something this page doesn't cover. Make GitHub requests one at a time, a few seconds apart.
 
@@ -27,7 +27,7 @@ git ls-remote --tags "$UPSTREAM" | python3 repack/repack.py pick
 Then [see what is public](#see-what-is-public), with the version in the last row of `releases.json` on the current `main`. If that shows an unfinished withdrawal, of whatever version, finish [it](#withdraw-a-version) first. If the last row is `published` and names a local artifact store, make sure that the files are there (step 6, item 12), or ask the maintainer if you can't look. Then go by the last row:
 
 - **A `candidate` for this tag:** it is recorded, but not released in full. Set `TAG` to it. If you see nothing of this version, and its row has no `archives`, go to step 5. Otherwise go on as [If publishing stops](#if-publishing-stops) says.
-- **`published` or `withdrawn`, for this tag:** there is nothing to update. For a fix to the packaging alone, or to release this tag again after a withdrawal, set `TAG` to it, and go to step 4, item 3.
+- **`published` or `withdrawn`, for this tag:** there is nothing to update. For a fix to the packaging alone, to [release another package](versioning-and-packages.md#which-packages-are-released), or to release this tag again after a withdrawal, set `TAG` to it, and go to step 4, item 3.
 - **Anything else:** go on here.
 
 Take `tag`, `object`, and `commit` from the output, and fetch the tag under a private name. GitHub copied no tags into this fork, and upstream's tags are never pushed to it.
@@ -93,7 +93,15 @@ python3 repack/repack.py build --tag "$TAG" --out <folder>
 
 No check may fail, and Claude Code's may not be skipped. `build` checks what it wrote against Git before it reports success.
 
-**Stop here.** Give the maintainer the version, the upstream commit, the commit of this fork that you built from, what changed, the sizes, the three hashes that `build` prints under `archives`, and the results of the checks. Until the approval is recorded (step 6, item 1), the files stay in the build folder, and nobody else gets them.
+`<folder>` now holds the release: the Claude package and `SHA256SUMS`. Build the package for ChatGPT and Codex, which [isn't released yet](versioning-and-packages.md#which-packages-are-released), into another new folder:
+
+```bash
+python3 repack/repack.py build --tag "$TAG" --unreleased agent-plugins --out <other folder>
+```
+
+It is built only so that its checksum can be recorded. Never add it to a release, and give it to nobody unless the maintainer approves that.
+
+**Stop here.** Give the maintainer the version, the upstream commit, the commit of this fork that you built from, what changed, the size of the Claude package, the hashes that the first `build` prints under `archives`, and the results of the checks. Those hashes are what the maintainer approves. Record the `sha256` of the other package apart from them, with the commit that you built from, in the ticket for this release, and say there that the package won't be published. Until the approval is recorded (step 6, item 1), the files stay in the build folder, and nobody else gets them.
 
 ## 6. Publish
 
@@ -103,14 +111,14 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
 
 **Only one person or agent at a time** may publish, finish, or withdraw, whatever the version. Each check shows one moment, so someone else can still push or delete a moment later. Before you take over, make sure that whoever was at work has stopped for good. If you can't tell, ask the maintainer.
 
-1. **Record the approval.** In a pull request cut from the current `origin/main`, with the title `Approve <version>`, fill in this row's `archives` in `releases.json` with the three hashes. Take them from the message that the maintainer approved, not from the build folder. Leave the state at `candidate`. In the description, name the commit that you built from. Go on when it is merged.
+1. **Record the approval.** In a pull request cut from the current `origin/main`, with the title `Approve <version>`, fill in this row's `archives` in `releases.json` with exactly those hashes. Take them from the message that the maintainer approved, not from the build folder. Leave the state at `candidate`. In the description, name the commit that you built from. Go on when it is merged.
 2. **Go back to the commit that you built from,** which is `repack.revision` in `RELEASE.json`. `check-approved` and `marketplace-commit` stop on any other. Set these again in every new shell:
 
    ```bash
    UPSTREAM=https://github.com/loom-fun/loom-skills.git
    TAG=sdkX.Y.Z-uN
    VERSION=X.Y.P+from.$TAG
-   BUILT=<folder with the three files>
+   BUILT=<folder with the release's files>
    ```
 
    ```bash
@@ -141,7 +149,7 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
      git push origin "HEAD:refs/tags/repack-v$VERSION"
    ```
 
-   `check-approved` reads `releases.json` from `main` on GitHub at that moment. It stops unless this version is still a `candidate` there, and the three files have exactly the hashes recorded there. If `test` fails, `VERSION` or `BUILT` is wrong.
+   `check-approved` reads `releases.json` from `main` on GitHub at that moment. It stops unless this version is still a `candidate` there, and the folder holds exactly the files recorded there, with the same hashes. A folder with any other file stops too. If `test` fails, `VERSION` or `BUILT` is wrong.
 6. **Create the GitHub release as a draft.** Only people who can write to this repository see a draft and its files. Run this once: a second run makes a second draft.
 
    ```bash
@@ -183,7 +191,7 @@ The order matters: anyone can get the packages from item 8 on, and plugin tools 
    If GitHub refuses the push because the branch has moved, find out why, and then make the commit again as in item 4.
 10. **Look at the result** with the commands in [See what is public](#see-what-is-public): the tag at `repack.revision`, one release that isn't a draft, and `marketplace` offering this version. Run `actions-off`. If you see an unfinished withdrawal of this version, finish [it](#withdraw-a-version) instead of going on.
 11. **Set the row to `published`,** if it isn't yet, in a pull request, with every place in `exposure`: the GitHub release, from the day of its draft, the `marketplace` branch, any trial install that was really made, with its real days, and any local artifact store (item 12). Go on when it is merged. Then, if item 10 showed an unfinished withdrawal of another version, finish [it](#withdraw-a-version).
-12. **If the maintainer keeps a local artifact store,** copy the three files there now, by its own instructions. If you can't, or not on the day that the row gives, correct the row.
+12. **If the maintainer keeps a local artifact store,** copy the release's files there now, by its own instructions. If you can't, or not on the day that the row gives, correct the row.
 
 A published release is never changed. To fix one, make a new version. To take one back, [withdraw it](#withdraw-a-version).
 
@@ -258,7 +266,7 @@ This also takes back a version that was published in full. [Only one person or a
      python3 repack/repack.py marketplace-withdraw --version "$VERSION" --parent "$(git rev-parse FETCH_HEAD)"
    ```
 
-   It stops if the branch offers any other version, for example because this was already done. The commit goes back to the newest earlier release whose row on `main` is still `published`. If there is none, as after the first release, it leaves both catalogs, and they list no plugin. `offers` in the output says which. If it names a version whose withdrawal is unfinished, don't push. Set `VERSION` to that one, and do parts 3 and 4 for it. Then set `VERSION` back, and run this again. Otherwise, push the commit ID that it prints: `git push origin <commit>:refs/heads/marketplace`.
+   It stops if the branch offers any other version, for example because this was already done. The commit goes back to the newest earlier release whose row on `main` is still `published`, with that release's files and catalogs. If there is none, as after the first release, it leaves only the catalogs, and they list no plugin. `offers` in the output says which. If it names a version whose withdrawal is unfinished, don't push. Set `VERSION` to that one, and do parts 3 and 4 for it. Then set `VERSION` back, and run this again. Otherwise, push the commit ID that it prints: `git push origin <commit>:refs/heads/marketplace`.
 3. **If there is a GitHub release or a draft,** delete it with the `gh release delete` command above. The tag stays, and is never used again.
 4. **See what is public** once more. If `marketplace` offers this version, or it has a release or a draft, go back to part 2. Then run `actions-off`. If the pull request is open, correct it if anything differs, and merge it. If none is open, and the row on `main` needs a change, open one as in part 1, and merge it.
 5. **If you see an unfinished withdrawal of another version,** set `VERSION` to that one, and finish it too, from part 1 on.
@@ -272,7 +280,7 @@ Tell the maintainer who may still have the packages: withdrawing doesn't reach a
 ```bash
 git fetch origin "refs/tags/repack-v<version>:refs/tags/repack-v<version>" &&
   git checkout --detach "repack-v<version>" &&
-  python3 repack/repack.py check --tag "$TAG" --dir <folder with the three files>
+  python3 repack/repack.py check --tag "$TAG" --dir <folder with the release's files>
 ```
 
 Then compare the hashes that it prints with that version's `archives` in `releases.json` on the current `main`.

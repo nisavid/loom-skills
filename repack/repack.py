@@ -42,6 +42,10 @@ PACKAGES = {
     "claude": {"replaced": [MANIFEST], "added": [RECORD]},
     "agent-plugins": {"replaced": [MANIFEST], "added": [RECORD, PORTABLE]},
 }
+# What a release holds. This alone decides which ZIPs, catalogs, and manifests are published. To change it, read "Which
+# packages are released" in docs/versioning-and-packages.md. The other packages can be built, each on its own.
+RELEASED = ("claude",)
+UNRELEASED = tuple(kind for kind in PACKAGES if kind not in RELEASED)
 
 # The products' stated limits. "MB" is read as 10**6, the stricter reading. Sources: docs/versioning-and-packages.md.
 LIMITS = {
@@ -361,8 +365,8 @@ def check_upstream(cfg, files):
 
 # ---------------------------------------------------------------- packages
 
-def generated_files(cfg, manifest, files, tag, version, display, revision, test):
-    """{path: bytes} for the files the fork writes. RELEASE.json is the same in both packages."""
+def generated_files(cfg, manifest, files, tag, version, display, revision, test, kinds):
+    """{path: bytes} for the files the fork writes. RELEASE.json is the same in all packages built together."""
     versioned = {"name": manifest["name"], "version": version}
     versioned |= {key: value for key, value in manifest.items() if key not in versioned}
     versioned["description"] += f" {NOTICE}"
@@ -377,14 +381,17 @@ def generated_files(cfg, manifest, files, tag, version, display, revision, test)
         "upstream": {"repository": cfg["repository"], "tag": tag, "tag_object": source["object"],
                      "commit": source["commit"], "files": len(files), "bytes": sum(f[2] for f in files.values())},
         "repack": {"repository": cfg["fork"], "revision": revision},
-        "packages": PACKAGES,
+        "packages": {kind: PACKAGES[kind] for kind in kinds},
     }
-    return {MANIFEST: dump_json(versioned), PORTABLE: dump_json(portable), RECORD: dump_json(record)}
+    made = {MANIFEST: versioned, PORTABLE: portable, RECORD: record}
+    needed = {path for kind in kinds for paths in PACKAGES[kind].values() for path in paths}
+    return {path: dump_json(doc) for path, doc in made.items() if path in needed}
 
 
-def package_names(cfg, version, test):
+def package_names(cfg, version, test, kinds):
     mark = "-TEST" if test else ""
-    return {kind: f"{cfg['plugin']}-{version}{mark}-{kind}.zip" for kind in PACKAGES}
+    return {kind: f"{cfg['plugin']}-{version}{mark}{'' if kind in RELEASED else '-UNRELEASED'}-{kind}.zip"
+            for kind in kinds}
 
 
 def write_zip(path, entries):
@@ -459,7 +466,7 @@ def clean_revision():
     return head
 
 
-def plan(tag, test):
+def plan(tag, test, kinds):
     """Everything a package is made from, with all checks on the inputs done."""
     cfg = load_upstream()
     rows = load_releases(cfg)
@@ -478,25 +485,27 @@ def plan(tag, test):
     files = read_tree(commit)
     manifest = check_upstream(cfg, files)
     display = load_display()
-    generated = generated_files(cfg, manifest, files, tag, version, display, revision, test)
+    generated = generated_files(cfg, manifest, files, tag, version, display, revision, test, kinds)
     return cfg, version, files, manifest, display, generated
 
 
-def check_built(folder, tag, test):
-    cfg, version, files, manifest, display, generated = plan(tag, test)
-    names = package_names(cfg, version, test)
-    present = {p.name for p in folder.iterdir()} if folder.is_dir() else set()
-    if present != {*names.values(), "SHA256SUMS"}:
-        raise Stop(f"{folder} must hold exactly {', '.join(sorted(names.values()))}, and SHA256SUMS")
+def check_built(folder, tag, test, kinds=RELEASED):
+    """Check a folder that `build` wrote. Anything but these packages, and a release's SHA256SUMS, stops."""
+    cfg, version, files, manifest, display, generated = plan(tag, test, kinds)
+    names = package_names(cfg, version, test, kinds)
+    expected = sorted(names.values()) + (["SHA256SUMS"] if kinds == RELEASED else [])
+    present = sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+    if present != sorted(expected):
+        raise Stop(f"{folder} must hold exactly {' and '.join(expected)}")
     results = [check_zip(kind, folder / name, files, generated) for kind, name in names.items()]
     sums = "".join(f"{r['sha256']}  {r['file']}\n" for r in sorted(results, key=lambda r: r["file"]))
-    if (folder / "SHA256SUMS").read_bytes() != sums.encode():
+    if kinds == RELEASED and (folder / "SHA256SUMS").read_bytes() != sums.encode():
         raise Stop("SHA256SUMS doesn't match the packages")
     return (cfg, version, files, manifest, display, generated), results
 
 
 def archive_hashes(folder):
-    """The hashes of a checked folder's three files, as a row of releases.json records them."""
+    """The hashes of a checked folder's files, as a row of releases.json records them."""
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.iterdir())}
 
 
@@ -524,7 +533,7 @@ def branch_version(cfg, commit):
 
 
 def catalogs(cfg, display, empty=False):
-    """{path: bytes} of the Claude and Codex catalogs."""
+    """{path: bytes} of the catalogs for the released packages: Claude's, Codex's, or both."""
     source = f"./plugins/{cfg['plugin']}"
     claude = {"name": CATALOG_NAME, "owner": {"name": CATALOG_OWNER}, "plugins": [
         {"name": cfg["plugin"], "source": source, "description": display["longDescription"]}]}
@@ -533,7 +542,8 @@ def catalogs(cfg, display, empty=False):
          "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}, "category": display["category"]}]}
     if empty:
         claude["plugins"] = codex["plugins"] = []
-    return {UPSTREAM_CATALOG: dump_json(claude), ".agents/plugins/marketplace.json": dump_json(codex)}
+    made = {"claude": (UPSTREAM_CATALOG, claude), "agent-plugins": (".agents/plugins/marketplace.json", codex)}
+    return {path: dump_json(doc) for path, doc in (made[kind] for kind in RELEASED)}
 
 
 def branch_commit(files, own, parent, message):
@@ -641,26 +651,29 @@ def cmd_check_fork(args):
 
 
 def cmd_build(args):
+    kinds = (args.unreleased,) if args.unreleased else RELEASED
     out = Path(args.out).resolve()
     if out.exists():
         raise Stop(f"{out} already exists")
     if out.is_relative_to(ROOT):
         raise Stop("the output folder must be outside the repository")
-    cfg, version, files, _manifest, _display, generated = plan(args.tag, args.test)
+    cfg, version, files, _manifest, _display, generated = plan(args.tag, args.test, kinds)
     blobs = read_blobs(f[1] for f in files.values())
     try:
         out.mkdir()
     except OSError as e:
         raise Stop(f"can't create {out}: {e.strerror}") from None
-    for kind, name in package_names(cfg, version, args.test).items():
+    for kind, name in package_names(cfg, version, args.test, kinds).items():
         entries = {p: (mode, blobs[oid]) for p, (mode, oid, _) in files.items()}
         for path in PACKAGES[kind]["replaced"] + PACKAGES[kind]["added"]:
             entries[path] = ("100644", generated[path])
         write_zip(out / name, entries)
-    sums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(out.iterdir())]
-    (out / "SHA256SUMS").write_bytes("".join(sums).encode())  # text mode would write CRLF on Windows
-    results = check_built(out, args.tag, args.test)[1]
-    return {"version": version, "test_build": args.test, "packages": results, "archives": archive_hashes(out)}
+    if kinds == RELEASED:
+        sums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(out.iterdir())]
+        (out / "SHA256SUMS").write_bytes("".join(sums).encode())  # text mode would write CRLF on Windows
+    result = {"version": version, "test_build": args.test, "released": kinds == RELEASED,
+              "packages": check_built(out, args.tag, args.test, kinds)[1]}
+    return result | ({"archives": archive_hashes(out)} if kinds == RELEASED else {})
 
 
 def cmd_check(args):
@@ -747,7 +760,8 @@ def main(argv=None):
     add("check-fork", cmd_check_fork, "stop if the fork changed an upstream file",
         ("--fork", {"required": True, "help": "full commit ID in the fork"}),
         ("--upstream", {"required": True, "help": "full commit ID of the upstream files it carries"}))
-    add("build", cmd_build, "write both packages and SHA256SUMS, then check them", tag, test,
+    add("build", cmd_build, "write a release's packages and SHA256SUMS, then check them", tag, test,
+        ("--unreleased", {"choices": UNRELEASED, "help": "write this package alone, which no release holds yet"}),
         ("--out", {"required": True, "help": "new folder outside the repository"}))
     add("check", cmd_check, "check built packages against Git", tag, folder)
     add("check-approved", cmd_check_approved, "stop unless main on GitHub approves exactly these files", tag, folder)

@@ -131,6 +131,10 @@ class Case(unittest.TestCase):
         (hub / "repack/releases.json").write_text(json.dumps({"releases": rows}))
         self.git("-C", str(hub), "commit", "-q", "--allow-empty", "-am", "rows")
 
+    def release_both(self):
+        """Release the Agent Plugins package too, by the one change that this should take."""
+        self.patch("repack.py", 'RELEASED = ("claude",)', 'RELEASED = ("claude", "agent-plugins")')
+
     def patch(self, name, old, new):
         """Change this copy of a script, to reach a case that small synthetic files can't."""
         path = self.repo / "repack" / name
@@ -170,14 +174,40 @@ class Case(unittest.TestCase):
 
 
 class Build(Case):
-    def test_packages_hold_upstream_plus_the_named_changes(self):
-        head = self.ready()
+    CLAUDE, PLUGINS = (f"loom-0.3.1+from.sdk0.3.0-u4-{kind}.zip" for kind in ("claude", "agent-plugins"))
+
+    def test_a_release_holds_the_claude_package_only(self):
+        self.ready()
         out = self.tmp / "out"
         result = self.ok("build", "--tag", TAG, "--out", str(out))
-        files = upstream_files()
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["SHA256SUMS", self.CLAUDE])
+        self.assertEqual(sorted(result["archives"]), ["SHA256SUMS", self.CLAUDE])
+        self.assertIs(result["released"], True)
+        self.holds_upstream_plus_the_named_changes(out, result, ["claude"])
+
+    def test_the_other_package_is_built_alone_and_marked(self):
+        self.ready()
+        out = self.tmp / "out"
+        result = self.ok("build", "--unreleased", "agent-plugins", "--tag", TAG, "--out", str(out))
+        self.assertEqual([p.name for p in out.iterdir()], ["loom-0.3.1+from.sdk0.3.0-u4-UNRELEASED-agent-plugins.zip"])
+        self.assertNotIn("archives", result)
+        self.assertIs(result["released"], False)
+        self.holds_upstream_plus_the_named_changes(out, result, ["agent-plugins"])
+        done = self.run_tool("build", "--unreleased", "claude", "--tag", TAG, "--out", str(self.tmp / "claude"))
+        self.assertEqual(done.returncode, 2)
+
+    def test_one_change_releases_both(self):
+        self.ready()
+        self.release_both()
+        out = self.tmp / "out"
+        result = self.ok("build", "--tag", TAG, "--out", str(out))
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["SHA256SUMS", self.PLUGINS, self.CLAUDE])
+        self.holds_upstream_plus_the_named_changes(out, result, ["claude", "agent-plugins"])
+
+    def holds_upstream_plus_the_named_changes(self, out, result, kinds):
+        head, files = self.git("rev-parse", "HEAD"), upstream_files()
         self.assertEqual(result["version"], "0.3.1+from.sdk0.3.0-u4")
-        self.assertEqual(sorted(p.name for p in out.iterdir()), [
-            "SHA256SUMS", "loom-0.3.1+from.sdk0.3.0-u4-agent-plugins.zip", "loom-0.3.1+from.sdk0.3.0-u4-claude.zip"])
+        self.assertEqual(len(result["packages"]), len(kinds))
         for package in result["packages"]:
             extra = {"RELEASE.json"} | ({"plugin.json"} if "agent-plugins" in package["file"] else set())
             self.assertEqual(set(package["added"]), extra)
@@ -195,7 +225,9 @@ class Build(Case):
                 record = json.loads(z.read("RELEASE.json"))
                 self.assertEqual((record["upstream"]["commit"], record["repack"]["revision"]), (self.upstream, head))
                 self.assertIs(record["test_build"], False)
-                self.assertEqual(record["packages"]["claude"]["replaced"], [".claude-plugin/plugin.json"])
+                self.assertEqual(list(record["packages"]), kinds)
+                for kind in kinds:
+                    self.assertEqual(record["packages"][kind]["replaced"], [".claude-plugin/plugin.json"])
                 if "plugin.json" in extra:
                     portable = json.loads(z.read("plugin.json"))
                     self.assertEqual({key: portable[key] for key in manifest}, manifest)
@@ -203,8 +235,12 @@ class Build(Case):
                     self.assertEqual(portable["extensions"]["com.openai"]["interface"]["displayName"], "Kit")
                     self.assertLessEqual(set(portable), {"$schema", "name", "version", "description", "author",
                                                          "homepage", "repository", "license", "keywords", "extensions"})
-        self.assertEqual((out / "SHA256SUMS").read_bytes(), "".join(
-            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(out.glob("*.zip"))).encode())
+        if result["released"]:
+            self.assertEqual((out / "SHA256SUMS").read_bytes(), "".join(
+                f"{package['sha256']}  {package['file']}\n"
+                for package in sorted(result["packages"], key=lambda p: p["file"])).encode())
+        for package in result["packages"]:
+            self.assertEqual(package["sha256"], hashlib.sha256((out / package["file"]).read_bytes()).hexdigest())
 
     def test_the_notice_says_whose_package_it_is(self):
         for text in ("unofficial", "nisavid/loom-skills", "loom-fun", "AMD", "makes, endorses, or supports"):
@@ -342,7 +378,7 @@ class Check(Case):
         self.stops(text, "check", "--tag", TAG, "--dir", str(self.out))
 
     def test_untouched_packages_pass(self):
-        self.assertEqual(len(self.ok("check", "--tag", TAG, "--dir", str(self.out))["packages"]), 2)
+        self.assertEqual(len(self.ok("check", "--tag", TAG, "--dir", str(self.out))["packages"]), 1)
 
     def test_one_changed_byte(self):
         self.rewrite(lambda e: e.update({"LICENSE": ("100644", b"MIt\n")}))
@@ -698,6 +734,29 @@ class Approved(Case):
         self.on_github(self.approved(archives={**self.hashes, "extra.zip": "0" * 64}))
         self.refused("records as approved: extra.zip")
 
+    def test_a_folder_with_anything_else_stops_before_publishing(self):
+        """Even if `main` records its hashes as approved, and SHA256SUMS lists them."""
+        other = self.tmp / "other"
+        marked, = self.ok("build", "--unreleased", "agent-plugins", "--tag", TAG, "--out", str(other))["packages"]
+        named = marked["file"].replace("-UNRELEASED", "")
+
+        def stop_both(folder):
+            self.on_github(self.approved(archives=repack.archive_hashes(folder)))
+            for command in ("check-approved", "marketplace-commit"):
+                self.stops("must hold exactly", command, "--tag", TAG, "--dir", str(folder))
+
+        stop_both(other)
+        self.fix_sums(other)
+        stop_both(other)
+        for name in (marked["file"], named, "notes.txt"):
+            with self.subTest(name):
+                folder = self.tmp / f"with-{name}"
+                shutil.copytree(self.out, folder)
+                shutil.copy(other / marked["file"], folder / name)
+                stop_both(folder)
+                self.fix_sums(folder)
+                stop_both(folder)
+
     def test_a_folder_cannot_vouch_for_itself(self):
         """ZIPs with the same files but other bytes, and a SHA256SUMS that fits them: valid, but not approved."""
         self.on_github(self.approved())
@@ -758,9 +817,9 @@ class Marketplace(Case):
         self.assertNotIn("version", claude["plugins"][0])
         self.assertEqual(claude["plugins"][0]["description"], "Long\ntext")
         self.stops("not a full commit ID", "marketplace-commit", "--tag", TAG, "--dir", out, "--parent", "")
-        codex = json.loads(self.git("show", f"{result['commit']}:.agents/plugins/marketplace.json"))
-        self.assertEqual(codex["plugins"][0]["source"], {"source": "local", "path": "./plugins/loom"})
-        self.assertEqual(result["files"], len(files) + 4)
+        listed = self.git("-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", result["commit"]).splitlines()
+        self.assertEqual(set(listed), {".claude-plugin/marketplace.json", "plugins/loom/RELEASE.json",
+                                       *(f"plugins/loom/{name}" for name in files)})
         self.stops("doesn't advance", "marketplace-commit", "--tag", TAG, "--dir", out, "--parent", result["commit"])
         self.stops("not a commit of the marketplace branch", "marketplace-commit", "--tag", TAG, "--dir", out,
                    "--parent", self.upstream)
@@ -769,10 +828,12 @@ class Marketplace(Case):
         first, second = self.releases(2)
         self.assertEqual(self.git("rev-parse", f"{second}^"), first)
 
-    def releases(self, count):
-        """Marketplace commits for this many releases, each on top of the last."""
+    def releases(self, count, both_from=None):
+        """Marketplace commits for this many releases, each on top of the last. From `both_from` on, of both."""
         rows, commits = [], []
         for n in range(1, count + 1):
+            if n == both_from:
+                self.release_both()
             rows = [self.row(row["version"], "published") for row in rows] + [self.row(f"0.3.{n}+from.sdk0.3.0-u4")]
             self.ready()
             self.write("releases.json", {"releases": rows})
@@ -811,13 +872,26 @@ class Marketplace(Case):
         self.assertIsNone(again["offers"])
         self.assertEqual(self.git("for-each-ref"), refs)
 
+    def test_withdrawing_a_release_of_both_restores_the_earlier_one_of_claude_alone(self):
+        only, both = self.releases(2, both_from=2)
+        added = self.git("diff", "--name-only", "--diff-filter=A", only, both).splitlines()
+        self.assertEqual(added, [".agents/plugins/marketplace.json", "plugins/loom/plugin.json"])
+        codex = json.loads(self.git("show", f"{both}:.agents/plugins/marketplace.json"))
+        self.assertEqual(codex["plugins"][0]["source"], {"source": "local", "path": "./plugins/loom"})
+        back = self.withdraw(2, both, "published", "published")
+        trees = [self.git("rev-parse", f"{commit}^{{tree}}") for commit in (back["commit"], only)]
+        self.assertEqual(*trees)
+        empty = self.withdraw(2, both, "withdrawn", "published")
+        self.assertEqual((empty["offers"], empty["files"]), (None, 2))
+        codex = json.loads(self.git("show", f"{empty['commit']}:.agents/plugins/marketplace.json"))
+        self.assertEqual((codex["name"], codex["plugins"]), ("nisavid-loom", []))
+
     def test_a_withdrawn_first_release_leaves_no_plugin_and_the_next_one_follows(self):
         first, = self.releases(1)
         empty = self.withdraw(1, first, "published")
-        self.assertEqual((empty["offers"], empty["files"]), (None, 2))
-        for path in (".claude-plugin/marketplace.json", ".agents/plugins/marketplace.json"):
-            catalog = json.loads(self.git("show", f"{empty['commit']}:{path}"))
-            self.assertEqual((catalog["name"], catalog["plugins"]), ("nisavid-loom", []))
+        self.assertEqual((empty["offers"], empty["files"]), (None, 1))
+        catalog = json.loads(self.git("show", f"{empty['commit']}:.claude-plugin/marketplace.json"))
+        self.assertEqual((catalog["name"], catalog["plugins"]), ("nisavid-loom", []))
         self.stops("offers no plugin, not", "marketplace-withdraw", "--version", empty["withdrawn"],
                    "--parent", empty["commit"])
         self.write("releases.json", {"releases": [
@@ -853,6 +927,8 @@ class Checks(Case):
         self.ready()
         code, text, counts = self.checks("--no-tests", *self.fake_claude("Validation passed"))
         self.assertEqual((code, counts), (0, {"passed": 5, "failed": 0, "skipped": 2}), text)
+        for name in ("TEST-claude.zip", "TEST-UNRELEASED-agent-plugins.zip"):
+            self.assertIn(name, text)
         self.assertIn(f"those of commit {self.upstream}", text)
         self.assertEqual(self.git("status", "--porcelain"), "")
         for answer in (("no answer", 0), ("Validation passed", 1)):
@@ -877,6 +953,26 @@ class Checks(Case):
             code, text, _ = self.checks("--no-tests", *named)
             self.assertEqual(code, 1, text)
             self.assertIn("FAILED: claude", text)
+
+    def test_every_warning_of_claude_is_reported(self):
+        self.ready()
+        heads = "Found 1 warning:", "Found 2 plugin directory warnings:"
+        good = f"""Validating plugin: x\n\n! {heads[0]}\n\n  \u276f root: not loaded\n\nProvides:\n\n  \u276f skills: a
+\n! {heads[1]}\n\n  \u276f icon: none\n    Fix: add one\n  \u276f name: long\n\nAbout these checks:\n\n  \u276f more
+\nValidation passed with warnings"""
+        self.assertIn("passed, with warnings: root: not loaded | icon: none | name: long\n",
+                      self.checks("--no-tests", *self.fake_claude(good))[1])
+        for odd in (good.replace("Found 1 ", "Found 2 "), good.replace(heads[0], "One warning:"),
+                    good.replace("name: long", "name: long\n and longer"),
+                    good.replace("name: long", "name: long\n see:"), "* a warning\nValidation passed",
+                    "README_MISSING: no README\nValidation passed", "Validation passed with warnings"):
+            with self.subTest(odd):  # not the known form, so all of it must be there
+                text = self.checks("--no-tests", *self.fake_claude(odd))[1]
+                for line in filter(None, odd.splitlines()):
+                    self.assertIn(line.strip(), text)
+        path = Path(self.fake_claude(good)[1])
+        path.write_text(path.read_text().replace("echo", "printf").replace("exit 0", "echo 'Warning: old' >&2"))
+        self.assertIn("Warning: old", self.checks("--no-tests", "--claude", str(path))[1])
 
     def test_a_failure_is_counted_and_the_rest_still_runs(self):
         self.ready()
